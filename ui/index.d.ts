@@ -32,7 +32,12 @@ export type {
   SampleLite,
 };
 
-export function QcPanel(props: { qc: QcChecks; reportableAnalytes?: string[] }): ReactElement | null;
+export function QcPanel(props: {
+  qc: QcChecks;
+  reportableAnalytes?: string[];
+  /** The view it opens on; the toggle still switches. Defaults to "cards". */
+  defaultMode?: "cards" | "table";
+}): ReactElement | null;
 export function ResultsPreview(props: { matrix: ReportMatrixRow[]; samples: SampleLite[] }): ReactElement | null;
 export function AdjUnadjPanel(props: { rows: AdjUnadjRow[]; reportableAnalytes?: string[] }): ReactElement | null;
 export function RackView(props: { entries: PrepEntryView[] }): ReactElement | null;

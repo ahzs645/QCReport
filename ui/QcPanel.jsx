@@ -137,8 +137,10 @@ function QcTable({ checks }) {
   );
 }
 
-export function QcPanel({ qc, reportableAnalytes = [] }) {
-  const [mode, setMode] = useState("cards");
+export function QcPanel({ qc, reportableAnalytes = [], defaultMode = "cards" }) {
+  // Which view opens first. Cards suit a glance at a handful of checks; a host that lists a
+  // whole batch's checks (nalsreport's QC utility) can open on the table instead.
+  const [mode, setMode] = useState(defaultMode === "table" ? "table" : "cards");
   const [reportableOnly, setReportableOnly] = useState(true);
 
   const reportableSet = useMemo(() => new Set(reportableAnalytes), [reportableAnalytes]);
