@@ -227,6 +227,10 @@ export interface PrepEntryView {
   amount?: string | number | null;
   acid?: string;
   comments?: string;
+  /** The digestion date (HotBlock "Digestion Date", "Date" before Rev4). */
+  date?: Date | string | number | null;
+  /** The ICV standard's prep date, on the spiked rows only (HotBlock Rev4 "ICV Date"). */
+  icvDate?: Date | string | number | null;
 }
 export interface SampleLite {
   id: string;

@@ -5,8 +5,9 @@
 // names, QC/prep roles, and the physical rack layout without a RESULTS workbook.
 //
 //   HotBlock digestion ("Block Digest Liquids"): Batch Name -> Sample Name (the
-//     ORIGIN of the friendly names) + amount/comments, and prep roles encoded in
-//     the name ("Method Blank", "… DUP", "… SPIKED", "ICV LVL 6").
+//     ORIGIN of the friendly names) + amount/comments/dates, and prep roles encoded
+//     in the name ("Method Blank", "UNBC Water …" and its "… DUP"/"… duplicate",
+//     "… SPIKED"/"… spiked ICV LVL 6", "ICV LVL 6").
 //   Labels: rack Column/Row -> Batch Name (id + position) + acid + date.
 //
 // Pure: take an already-loaded exceljs workbook, return plain data.
@@ -37,6 +38,10 @@ function findHeaderRow(ws, label, { col = null } = {}) {
 /**
  * Classify a HotBlock "Sample Name" into the QC/prep role it implies, or null for
  * an actual client sample. Mirrors the analyst's prep notes.
+ *
+ * The UNBC reference water ("UNBC Water Apr 23/26") is the batch's reference
+ * sample; its duplicate and spike carry the same name plus "duplicate"/"DUP" and
+ * "spiked …"/"SPIKED", so those are tested first.
  */
 export function prepRole(sampleName) {
   const s = String(sampleName ?? "");
@@ -45,8 +50,22 @@ export function prepRole(sampleName) {
   if (/\bdup(licate)?\b/i.test(s)) return "duplicate";
   if (/spik/i.test(s)) return "lfmSpike";
   if (/\bicv\b|lvl\s*6/i.test(s)) return "icv";
+  if (/\bUNBC\s*water\b/i.test(s)) return "reference";
   return null;
 }
+
+// Table header names across the template revisions. Rev3 (to Oct 2025) has six
+// columns ending "Amount (g)", "Comments", "Date"; Rev4 (Feb 2026 on) has
+// "Amount (mL)", "Comments", "Digestion Date", "ICV Date". The first name present
+// wins, so a column is found whichever revision wrote the sheet.
+const HOTBLOCK_COLUMNS = {
+  sampleName: ["sample name"],
+  batchNumber: ["batch number"],
+  amount: ["amount (ml)", "amount (g)", "amount"],
+  comments: ["comments", "comment"],
+  date: ["digestion date", "date"],
+  icvDate: ["icv date"],
+};
 
 /** True if the workbook looks like a HotBlock digestion sheet. */
 export function isHotBlockWorkbook(wb) {
@@ -57,7 +76,7 @@ export function isHotBlockWorkbook(wb) {
 
 /**
  * Parse a HotBlock digestion workbook.
- * @returns {{ sheet, batch, samples: Array<{key,id,position,sampleName,batchNumber,amount,comments,date,prepRole}> }}
+ * @returns {{ sheet, batch, samples: Array<{key,id,position,sampleName,batchNumber,amount,comments,date,icvDate,prepRole}> }}
  */
 export function parseHotBlock(wb) {
   const ws =
@@ -73,21 +92,29 @@ export function parseHotBlock(wb) {
     if (t) colOf[t] = c;
   });
   const get = (r, name) => cellValue(ws.getCell(r, colOf[name]).value);
+  const col = {};
+  for (const [field, names] of Object.entries(HOTBLOCK_COLUMNS)) {
+    const hit = names.find((name) => colOf[name] != null);
+    col[field] = hit ? colOf[hit] : null;
+  }
+  const field = (r, name) => (col[name] == null ? null : cellValue(ws.getCell(r, col[name]).value));
 
   const samples = [];
   for (let r = hdr + 1; r <= ws.rowCount; r += 1) {
     const batchName = get(r, "batch name");
     if (batchName === null || String(batchName).trim() === "") continue;
-    const sampleName = colOf["sample name"] != null ? get(r, "sample name") : null;
+    const sampleName = field(r, "sampleName");
     samples.push({
       key: normalizeSampleId(batchName),
       id: String(batchName).trim(),
       position: positionCode(batchName),
       sampleName: sampleName == null ? "" : String(sampleName).trim(),
-      batchNumber: colOf["batch number"] != null ? get(r, "batch number") : null,
-      amount: colOf["amount (g)"] != null ? get(r, "amount (g)") : null,
-      comments: colOf.comments != null ? String(get(r, "comments") ?? "") : "",
-      date: colOf.date != null ? get(r, "date") : null,
+      batchNumber: field(r, "batchNumber"),
+      amount: field(r, "amount"),
+      comments: String(field(r, "comments") ?? ""),
+      date: field(r, "date"),
+      // Only the spiked rows carry it: the ICV standard's prep date, a date or text ("May 22/26").
+      icvDate: field(r, "icvDate"),
       prepRole: prepRole(sampleName),
     });
   }
@@ -150,7 +177,7 @@ export function parseLabels(wb) {
  * Merge whatever prep sources are available into one identity index keyed by the
  * normalized id+position. Missing sources are simply absent — callers fall back.
  * @param {object} [sources] - { hotblock?: parseHotBlock(), labels?: parseLabels() }
- * @returns {Map<string,{id,position,sampleName,prepRole,rack,amount,comments}>}
+ * @returns {Map<string,{id,position,sampleName,prepRole,rack,amount,comments,date,icvDate}>}
  */
 export function buildIdentityIndex({ hotblock = null, labels = null } = {}) {
   const index = new Map();
@@ -163,6 +190,8 @@ export function buildIdentityIndex({ hotblock = null, labels = null } = {}) {
       prepRole: s.prepRole || undefined,
       amount: s.amount ?? undefined,
       comments: s.comments || undefined,
+      date: s.date ?? undefined,
+      icvDate: s.icvDate ?? undefined,
     });
   }
   for (const r of labels?.rows || []) {
