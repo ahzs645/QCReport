@@ -35,6 +35,7 @@ export { runQcCheck, parseQcCriteria, DEFAULT_QC_CRITERIA } from "../scripts/lib
 export {
   planQcRun,
   planQcBatches,
+  qcRoleCandidates,
   scorePlannedBatch,
   qcSummaryTable,
   lrbComparison,
@@ -54,6 +55,7 @@ export {
   QC_SUMMARY_ELEMENTS,
   REPORTED_METALS,
   SOLID_REPORTABLE_LIMITS,
+  CANFOR_PULP_ASH_REPORTABLE_LIMITS,
   WATER_REPORTABLE_LIMITS,
 } from "../scripts/lib/qc-plan.mjs";
 export { fillSolidQcWorkbook, solidQcEdits, excelSerial } from "../scripts/lib/qc-solid-workbook.mjs";
@@ -130,3 +132,14 @@ export {
   screenRun,
   whatIfSubsets,
 } from "../scripts/lib/qc-diagnostics.mjs";
+
+// The digest-data RESULTS workbook (NALS_LIQUID_SOLID_DIGESTDATA REV12): liquids and digested
+// solids, one sheet per dilution, filled from the .esws.
+export {
+  DIGEST_DATA_TEMPLATE,
+  DIGEST_DATA_BAND,
+  DIGEST_DATA_SHEETS,
+  digestDataSheetFor,
+  digestDataBand,
+  digestDataEdits,
+} from "../scripts/lib/digest-data.mjs";

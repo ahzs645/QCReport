@@ -246,3 +246,28 @@ interferent itself reads over range in the IC solution, and the comments from th
 "Possible Comment Conditions" (a–f), plus — for waters — a failed duplicate whose results agree
 within their expanded measurement uncertainty (`scripts/lib/uncertainty.mjs`,
 U(c) = 2·√(s0² + (θ·c)²), constants from `NALS_ICPOESLiquids_MeasurementUncertainty_XL_20261015_Rev1`).
+
+### What the lab's 2026 workbooks showed (checked against their runs)
+
+- **Rows by name before position.** A batch that names an "LFM Background" row ("B05 LFM Background
+  - Dil. 10X") names its sample: the QC set is that position, the next row (duplicate) and the
+  first diluted row after it (spike), wherever 03–05 are missing or hold other samples. Where two
+  sets are named the later one is the lab's. Rows named "dup", "MS" and "trip" are taken by name.
+- **Instrument checks.** The LFB and the ICV are taken from the set the interference check was run
+  with (the start of the run). The analysts do not all agree on the ICV (some take a later one), so
+  every row can be re-chosen per batch (`planQcRun` option `roles`, the QC tab's row table).
+- **Dilution batches** are named by their letters and dilution ("L&M_10X Dil").
+- **Comments beyond a–f.** `r`: a recovery that rounds to its limit passes, one decimal fewer
+  ("Instrument ICV rounded to 105 (Pass)…"); `t`: a failed duplicate the triplicate answers
+  ("A05 and A07 are good (Pass)"); `x`: a reported element's failure nothing explains, stated with
+  what to do. Interference-check failures are never commented. Standing comments come with the
+  lab's working copies (Silicon on every water workbook; La, Lu, Rb on the pulp-ash one).
+- **Canfor pulp ash** goes on `nals-canfor-pulp-ash-qc-template.xlsx`: the solids template with its
+  RLs typed at about 40× (`CANFOR_PULP_ASH_REPORTABLE_LIMITS`) and the LFB recovery on CODES B62.
+- **The digest-data RESULTS workbook** (`scripts/lib/digest-data.mjs`, DIGESTDATA REV12): each
+  sample on the sheet of its dilution (a 0.2 g digest → SOLIDS 750X), the export's readings, an
+  over-range reading answered by the dilution unless the re-run reads well under the curve or the
+  element is an internal standard, and the RL row. Matches the lab's Oct 9 2026 soil workbook cell
+  for cell.
+- **MBlk_LT** stays 0: the obsolete Rev0 budget flags seven lines' long-term blank as significant,
+  but Rev1 (and the lab's 2026 check sheet) leaves it out.

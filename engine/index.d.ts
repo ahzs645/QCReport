@@ -698,7 +698,8 @@ export interface PlannedBatch {
   label: string;
   blockIndex: number;
   material: QcMaterial;
-  template: "water" | "solid";
+  /** The lab template the batch goes on: water, solids, or the solids template for Canfor's pulp ash. */
+  template: "water" | "solid" | "canfor";
   dilutionOf: "water" | "solid" | null;
   roles: Record<PlanRole, number | null>;
   roleRuns: Record<PlanRole, { run: number; label: string } | null>;
@@ -707,6 +708,8 @@ export interface PlannedBatch {
   samples: number[];
   sampleLabels: string[];
   notes: string[];
+  /** The rows the analyst chose the solution for (planQcRun's `roles`). */
+  chosenRoles?: PlanRole[];
   checks: PlannedCheck[];
   summary: { pass: number; fail: number; total: number };
   table: SummaryTable;
@@ -731,7 +734,7 @@ export interface SolidQcHeader {
 export function fillSolidQcWorkbook(templateBytes: ArrayBuffer | Uint8Array, batch: PlannedBatch, header?: SolidQcHeader): Promise<Uint8Array>;
 export function solidQcEdits(batch: PlannedBatch, header?: SolidQcHeader): Record<string, Array<{ ref: string; value: unknown }>>;
 export function excelSerial(date: Date): number | null;
-export interface QcPlan { batches: PlannedBatch[]; templates: Record<"water" | "solid", string> }
+export interface QcPlan { batches: PlannedBatch[]; templates: Record<"water" | "solid" | "canfor", string> }
 
 export interface QcPlanOptions {
   analytes: unknown[];
@@ -740,7 +743,11 @@ export interface QcPlanOptions {
   uncertainty?: { k?: number; lines?: Array<{ line: string; s0: number; theta: number; rsdDup?: number; rsdLt?: number; rsdOther?: number }> } | null;
   /** The lab's edit of the solids template's spike set-up and duplicate limit. */
   solid?: { spike?: Partial<SolidSpike>; rpdLimit?: number } | null;
+  /** The analyst's choice of solution for a batch's rows: a run index, or null to leave it empty, by batch id. */
+  roles?: Record<string, Partial<Record<PlanRole, number | null>>> | null;
 }
+/** The run indices that could fill a QC row: that kind of instrument check, or any solution with readings. */
+export function qcRoleCandidates(extract: EswsExtract, role: PlanRole): number[];
 export function planQcRun(extract: EswsExtract, options: QcPlanOptions): QcPlan;
 export function planQcBatches(extract: EswsExtract): Array<Omit<PlannedBatch, "roleRuns" | "sampleLabels" | "spikeAmounts" | "checks" | "summary" | "table" | "band">>;
 export function scorePlannedBatch(batch: unknown, extract: EswsExtract, options: { analytes: unknown[]; criteria: unknown }): { checks: PlannedCheck[]; summary: { pass: number; fail: number; total: number }; band: PlannedBatch["band"] };
@@ -751,7 +758,7 @@ export function withReportableLimits<T extends { key: string }>(analytes: T[]): 
 export function parsePosition(label: string): { id: string; letter: string; position: number } | null;
 export function isSolidRun(run: unknown): boolean;
 export function rawReading(run: unknown, key: string, kind?: "adjusted" | "unadjusted"): number | string | null;
-export const QC_TEMPLATES: Record<"water" | "solid", string>;
+export const QC_TEMPLATES: Record<"water" | "solid" | "canfor", string>;
 export const WORKBOOK_ROLE_LABELS: Record<"water" | "solid", Record<PlanRole, string>>;
 export const PLAN_ROLES: readonly PlanRole[];
 export const CHECK_GROUPS: { instrument: readonly PlanRole[]; digest: readonly PlanRole[] };
@@ -762,6 +769,7 @@ export const SOLID_RPD_LIMIT: number;
 export const QC_SUMMARY_ELEMENTS: ReadonlyArray<readonly [string, string, string]>;
 export const REPORTED_METALS: { water: readonly string[]; solid: readonly string[] };
 export const SOLID_REPORTABLE_LIMITS: ReadonlyArray<readonly [string, number | string, string]>;
+export const CANFOR_PULP_ASH_REPORTABLE_LIMITS: ReadonlyArray<readonly [string, number | string, string]>;
 export const WATER_REPORTABLE_LIMITS: ReadonlyArray<readonly [string, number | string, string]>;
 
 export function duplicateUncertainty(r1: number, r2: number, line: string, k?: number, table?: Map<string, UncertaintyConstants>): DuplicateUncertainty | null;
@@ -782,3 +790,28 @@ export const UNCERTAINTY_SOURCE: string;
 export function exportFlag(measurement: unknown): "" | "o" | "Q" | "u";
 /** Mark the QC checks outside their line's method limits (ICP Expert's "Q"); returns the extract. */
 export function markQcFailures<T>(extract: T, qcDefs: unknown): T;
+
+// ── The digest-data RESULTS workbook (liquids and digested solids, by dilution) ──
+export const DIGEST_DATA_TEMPLATE: string;
+export const DIGEST_DATA_BAND: { firstRow: number; lastRow: number; firstColumn: number; lastColumn: number; lineRow: number };
+export const DIGEST_DATA_SHEETS: ReadonlyArray<{ name: string; material: "water" | "solid"; factor: number }>;
+export interface DigestDataRow {
+  name: string;
+  id: string;
+  /** By line label: the export's reading ("123.4567 o", 0.0123, "Uncal"). */
+  values: Record<string, number | string | null>;
+  /** By line label: the re-run an over-range reading was answered from. */
+  answered: Record<string, string>;
+}
+export function digestDataSheetFor(run: { weight?: number; volume?: number; dilution?: number }): string;
+export function digestDataBand(
+  extract: EswsExtract,
+  samples: Array<{ run: number; name?: string; id?: string }>,
+  options?: { rlRow?: boolean },
+): Array<{ sheet: string; rows: DigestDataRow[] }>;
+export function digestDataEdits(
+  band: Array<{ sheet: string; rows: DigestDataRow[] }>,
+  lines: string[],
+  header?: { analyst?: string; date?: Date | null; clientName?: string; supervisor?: string; company?: string; referenceFile?: string; sampleCount?: string | number },
+): Record<string, Array<{ ref: string; value: unknown }>>;
+

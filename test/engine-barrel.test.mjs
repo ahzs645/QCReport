@@ -60,7 +60,7 @@ describe("engine barrel", () => {
 it("serves the plan's constants from the light presets entry", async () => {
   const presets = await import("../engine/presets.mjs");
   expect(presets.ICPOES_LIQUIDS_UNCERTAINTY).toHaveLength(103);
-  expect(presets.COMMENT_CONDITIONS.map((c) => c.code)).toEqual(["a", "b", "c", "d", "e", "f", "u"]);
+  expect(presets.COMMENT_CONDITIONS.map((c) => c.code)).toEqual(["a", "b", "c", "d", "e", "f", "u", "r", "x", "t"]);
   expect(presets.DEFAULT_SOLID_SPIKE.stock).toBe(100);
   expect(presets.COVERAGE_FACTOR).toBe(2);
 });

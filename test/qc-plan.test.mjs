@@ -245,3 +245,79 @@ describe("a batch whose labels name its QC rows", () => {
     expect(batch.notes.join(" ")).toMatch(/labels name the duplicate/);
   });
 });
+
+describe("the analysts' own comments", () => {
+  it("passes a recovery that rounds to its limit, and states a failure nothing explains", async () => {
+    const { qcSummaryTable } = await import("../scripts/lib/qc-plan.mjs");
+    const line = "Na 589.592 nm";
+    const key = "na 589.592 nm";
+    const checks = [
+      { key: "icv", results: [{ key, metric: 105.48 }] },
+      { key: "duplicate", results: [{ key, metric: 71.2, pair: [1, 2.1], rl: 0.01 }] },
+    ];
+    const table = qcSummaryTable({ checks }, { material: "water", criteria: DEFAULT_QC_CRITERIA, analytes: [{ label: line, key, detectionLimit: 0.01 }] });
+    const sodium = table.rows.find((r) => r.element === "Sodium");
+    expect(sodium.comment).toContain("Instrument ICV rounded to 105 (Pass). Results will be reported with one less decimal place");
+    expect(sodium.comment).toContain("Duplicates failed (RPD 71%)");
+    expect(sodium.unexplained).toEqual(["duplicate"]);
+    expect(sodium.status).toBe("FAIL");
+  });
+});
+
+describe("the analyst's choice of solution for a row", () => {
+  it("re-scores the batch on the chosen ICV, and lists the run's ICVs to choose from", async () => {
+    const { qcRoleCandidates } = await import("../scripts/lib/qc-plan.mjs");
+    const extract = {
+      analytes: [],
+      runs: [
+        ...calibration(),
+        ...instrument(),
+        run("ICV LVL 5 later", both(0.45, 0.45)),
+        run("2026NALS09999 A01", both(0.001, 0)),
+        run("2026NALS09999 A02", both(0.1, 0.1)),
+        run("2026NALS09999 A03", both(1, 0.02)),
+        run("2026NALS09999 A04", both(1.01, 0.021)),
+        run("2026NALS09999 A05", both(1.1, 0.12)),
+        run("CCV 500ppb", both(0.5, 0.5), { solType: 6 }),
+      ],
+    };
+    const icvs = qcRoleCandidates(extract, "icv");
+    expect(icvs.length).toBeGreaterThan(1);
+    const later = extract.runs.findIndex((r) => r.label === "ICV LVL 5 later");
+    expect(icvs).toContain(later);
+    const [auto] = planQcRun(extract, { analytes, criteria: DEFAULT_QC_CRITERIA }).batches;
+    const [mine] = planQcRun(extract, { analytes, criteria: DEFAULT_QC_CRITERIA, roles: { [auto.id]: { icv: later } } }).batches;
+    expect(mine.roleRuns.icv.label).toBe("ICV LVL 5 later");
+    expect(mine.chosenRoles).toEqual(["icv"]);
+    expect(mine.notes.join(" ")).toMatch(/the analyst's choice/);
+    expect(qcRoleCandidates(extract, "duplicate")).toContain(extract.runs.findIndex((r) => r.label === "2026NALS09999 A04"));
+  });
+});
+
+describe("a pulp-ash batch", () => {
+  it("goes on the Canfor template, and a failed duplicate the triplicate answers passes", () => {
+    const pulp = (weight) => ({ weight, volume: 15, dilution: 10 });
+    const extract = {
+      analytes: [],
+      runs: [
+        ...calibration(),
+        ...instrument(),
+        run("2026NALS03024 A01 Digest Blank", both(0.001, 0), { weight: 1.5, volume: 15, dilution: 10 }),
+        run("2026NALS03024 A02 LFB", both(0.1, 0.1), { weight: 0.15, volume: 15, dilution: 10 }),
+        run("2026NALS03024 A04 Method Blank (Pulp)", both(0.001, 0), pulp(8)),
+        run("2026NALS03024 A05 Pulp 1", both(1, 2), pulp(8)),
+        run("2026NALS03024 A06 Pulp 1 dup", both(1.01, 3.5), pulp(7.5)),
+        run("2026NALS03024 A07 Pulp 1 trip", both(1.02, 2.05), pulp(8.4)),
+        run("2026NALS03024 A08 Pulp 1 MS", both(1.1, 2.2), pulp(7.6)),
+        run("CCV 500ppb", both(0.5, 0.5), { solType: 6 }),
+      ],
+    };
+    const [batch] = planQcRun(extract, { analytes, criteria: DEFAULT_QC_CRITERIA }).batches;
+    expect(batch.template).toBe("canfor");
+    expect(batch.material).toBe("solid");
+    const vanadium = batch.table.rows.find((r) => r.element === "Vanadium");
+    expect(vanadium.cells.duplicate.verdict).toBe("FAIL");
+    expect(vanadium.comment).toMatch(/^A05 and A07 are good \(Pass\)/);
+    expect(vanadium.unexplained).toEqual([]);
+  });
+});

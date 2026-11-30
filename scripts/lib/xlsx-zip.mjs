@@ -135,12 +135,31 @@ export async function applyEdits(zip, { setCells = {}, clearBands = {}, fullCalc
  * the <f>). Used when building blank templates so no stale CLIENT-derived values
  * remain in the file; Excel recomputes on open (with fullCalcOnLoad). Mutates zip.
  */
+/** "AB12" → { row: 12, col: 28 }. */
+function cellAt(ref) {
+  const m = /^([A-Z]+)(\d+)$/.exec(ref);
+  let col = 0;
+  for (const ch of m[1]) col = col * 26 + (ch.charCodeAt(0) - 64);
+  return { row: Number(m[2]), col };
+}
+
 export async function stripAllFormulaCaches(zip) {
   const map = await sheetPathMap(zip);
   for (const p of Object.values(map)) {
     if (!zip.file(p)) continue;
     let xml = await zip.file(p).async("string");
     xml = xml.replace(/(<\/f>)<v>[\s\S]*?<\/v>/g, "$1").replace(/(<f\b[^>]*\/>)<v>[\s\S]*?<\/v>/g, "$1");
+    // The cells an array formula spills into hold its results with no <f> of their own.
+    const spills = [...xml.matchAll(/<f\b[^>]*\bt="array"[^>]*\bref="([A-Z]+\d+):([A-Z]+\d+)"/g)].map((m) => [cellAt(m[1]), cellAt(m[2])]);
+    if (spills.length) {
+      xml = xml.replace(/<c\b([^>]*?)\br="([A-Z]+\d+)"([^>]*?)>(?!<f\b)([\s\S]*?)<\/c>/g, (whole, before, ref, after, body) => {
+        const { row, col } = cellAt(ref);
+        const inside = spills.some(([a, b]) => row >= a.row && row <= b.row && col >= a.col && col <= b.col);
+        if (!inside || !/<v>/.test(body)) return whole;
+        const attrs = `${before}r="${ref}"${after}`.replace(/\s+t="[^"]*"/, "");
+        return `<c${attrs}>${body.replace(/<v>[\s\S]*?<\/v>/, "")}</c>`;
+      });
+    }
     zip.file(p, xml);
   }
   return zip;

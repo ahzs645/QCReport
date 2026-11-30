@@ -39,15 +39,27 @@ import { toNumber } from "./sheet-utils.mjs";
 import { baseSampleId, isDilution, normalizeAnalyteLabel, normalizeSampleId } from "./raw-parsers/normalize.mjs";
 import { COVERAGE_FACTOR, duplicateUncertainty, uncertaintyTable } from "./uncertainty.mjs";
 import { EXPORT_DECIMALS, exportFlag, exportNumber } from "./raw-parsers/icpoes-esws.mjs";
-import { QC_SUMMARY_ELEMENTS, REPORTED_METALS, SOLID_REPORTABLE_LIMITS, WATER_REPORTABLE_LIMITS } from "./data/qc-workbook-reference.mjs";
+import {
+  CANFOR_PULP_ASH_REPORTABLE_LIMITS,
+  QC_SUMMARY_ELEMENTS,
+  REPORTED_METALS,
+  SOLID_REPORTABLE_LIMITS,
+  STANDING_COMMENTS,
+  WATER_REPORTABLE_LIMITS,
+} from "./data/qc-workbook-reference.mjs";
 
-export { QC_SUMMARY_ELEMENTS, REPORTED_METALS, SOLID_REPORTABLE_LIMITS, WATER_REPORTABLE_LIMITS };
+export { CANFOR_PULP_ASH_REPORTABLE_LIMITS, QC_SUMMARY_ELEMENTS, REPORTED_METALS, SOLID_REPORTABLE_LIMITS, WATER_REPORTABLE_LIMITS };
 
 /** The QC workbook templates, by the material they score. */
 export const QC_TEMPLATES = Object.freeze({
   water: "NALS_WTRICPOES_QC_XL_20250725_Rev1",
   solid: "NALS_SOLIDICPOES_QC_XL_20250725_Rev1",
+  // The solids template for Canfor's pulp ash: its RLs typed at 40× (see CANFOR_PULP_ASH_REPORTABLE_LIMITS).
+  canfor: "NALS_CanforPULPASH_QC_XL_20250725_Rev1",
 });
+
+/** A pulp-ash batch ("A05 Pulp 1", "A04 Method Blank (Pulp)") goes on the Canfor template. */
+const PULP = /\bpulp\b/i;
 
 /** Column A of each template's BATCH band, by role. */
 export const WORKBOOK_ROLE_LABELS = Object.freeze({
@@ -109,6 +121,7 @@ export const SOLID_RPD_LIMIT = 30;
 
 const NALS_POSITION = /(\d{4}\s*NALS\s*\d+)\s+([A-Z])\s*(\d{1,3})\b/i;
 const UNBC = /\bUNBC\s*water\b/i;
+const LFM_BACKGROUND = /\bLFM\s*Background\b/i;
 const DUP = /\bdup(licate)?\b/i;
 const SPIKED = /spik/i;
 const IPC_BLANK = /\bIPC\s*Blank\b/i;
@@ -163,12 +176,16 @@ function instrumentRoles(runs, block, indices) {
   const interference = nearest(runs, block, isInterference);
   // The instrument LFB is run as a pair with the interference check (same 1 ppm ICV prep);
   // the lab takes the LFB beside the IC it scores, not a later lone LFB.
+  // So is the ICV: a block without instrument checks of its own (a dilution block) takes the
+  // set the IC was run with, not a later lone LFB or ICV.
   let instLfb = null;
+  let icv = null;
   if (interference != null) {
     const icBlock = calibrationBlocks(runs).find((b) => interference >= b.start && interference < b.end);
     const pairIndices = [];
     if (icBlock) for (let i = icBlock.start; i < icBlock.end; i += 1) pairIndices.push(i);
     instLfb = firstIn(runs, pairIndices, isInstLfb);
+    icv = firstIn(runs, pairIndices, isIcv);
   }
   return {
     ipcBlank: firstIn(runs, indices, (run) => IPC_BLANK.test(run.label)),
@@ -176,7 +193,7 @@ function instrumentRoles(runs, block, indices) {
     ccvBatch: anyCcv.length > 1 ? anyCcv[anyCcv.length - 1] : null,
     instLfb: instLfb ?? nearest(runs, block, isInstLfb),
     interference,
-    icv: nearest(runs, block, isIcv),
+    icv: icv ?? nearest(runs, block, isIcv),
   };
 }
 
@@ -231,6 +248,32 @@ export function planQcBatches(extract, { solid: solidDefaults } = {}) {
         notes.push(`The labels name the duplicate (${runs[namedDup].label}) away from position 04 — the sample, duplicate and spike rows follow the labels; check them.`);
       }
       if (namedSpike != null && namedSpike !== roles.lfmSpike) roles.lfmSpike = namedSpike;
+      // A named triplicate ("A07 Pulp 1 trip") is not a band row, but answers a failed duplicate.
+      const triplicate = straightRows.find((i) => /\btrip(licate)?\b/i.test(runs[i].label)) ?? null;
+      // A batch that names its LFM background ("B05 LFM Background - Dil. 10X") names its sample:
+      // the QC set is that position, the next row (its duplicate) and the first diluted row after
+      // them (the spike) — wherever 03–05 are missing or hold other samples. Where two sets are
+      // named, the lab's workbooks take the later one.
+      const namedBackgrounds = rows.filter((i) => LFM_BACKGROUND.test(runs[i].label) && hasData(runs[i]));
+      let namedBackground = null;
+      if (namedDup == null && namedBackgrounds.length) {
+        namedBackground = namedBackgrounds[namedBackgrounds.length - 1];
+        const position = parsePosition(runs[namedBackground].label).position;
+        const byPosition = (x, y) => parsePosition(runs[x].label).position - parsePosition(runs[y].label).position;
+        const sample = straightRows.find((i) => parsePosition(runs[i].label).position === position) ?? null;
+        if (sample != null && sample !== roles.sample) {
+          const after = straightRows.filter((i) => parsePosition(runs[i].label).position > position).sort(byPosition);
+          const spike = after.find((i) => runs[i].dilution > 1) ?? null;
+          roles.sample = sample;
+          roles.duplicate = after.find((i) => i !== spike) ?? null;
+          if (spike != null) roles.lfmSpike = spike;
+          const others = namedBackgrounds.slice(0, -1).map((i) => runs[i].label);
+          notes.push(
+            `The run names ${runs[namedBackground].label}: the sample, duplicate and spike rows follow it, not positions 03–05` +
+              (others.length ? ` (it also names ${others.join(", ")} — choose that set below if it is the batch's).` : "."),
+          );
+        }
+      }
       if (material === "solid") {
         roles.lfmBackground = roles.duplicate;
       } else if (roles.sample != null) {
@@ -243,7 +286,8 @@ export function planQcBatches(extract, { solid: solidDefaults } = {}) {
           .filter((i) => hasData(runs[i]) && isDilution(runs[i].label) && normalizeSampleId(baseSampleId(runs[i].label)) === base)
           .sort((x, y) => Math.abs(x - roles.sample) - Math.abs(y - roles.sample));
         const spikeDilution = roles.lfmSpike != null ? runs[roles.lfmSpike].dilution : null;
-        roles.lfmBackground = dilutions.find((i) => runs[i].dilution === spikeDilution) ?? dilutions[0] ?? roles.sample;
+        const named = namedBackground != null && parsePosition(runs[namedBackground].label).position === parsePosition(runs[roles.sample].label).position ? namedBackground : null;
+        roles.lfmBackground = named ?? dilutions.find((i) => runs[i].dilution === spikeDilution) ?? dilutions[0] ?? roles.sample;
         if (roles.lfmBackground === roles.sample && spikeDilution > 1) {
           notes.push("No dilution of the sample at the spike's dilution — the undiluted sample stands in as the LFM background.");
         }
@@ -271,9 +315,10 @@ export function planQcBatches(extract, { solid: solidDefaults } = {}) {
         label: `Batch ${letter} · ${[...ids].join(", ")}`,
         blockIndex: block.index,
         material,
-        template: material,
+        template: material === "solid" && rows.some((i) => PULP.test(runs[i].label)) ? "canfor" : material,
         dilutionOf: null,
         roles,
+        triplicate,
         solid,
         samples,
         notes,
@@ -286,13 +331,15 @@ export function planQcBatches(extract, { solid: solidDefaults } = {}) {
       const unbcSample = unbc.find((i) => !DUP.test(runs[i].label) && !SPIKED.test(runs[i].label)) ?? null;
       const letters = [...new Set(diluted.map((i) => parsePosition(runs[i].label).letter))];
       const ids = [...new Set(diluted.map((i) => parsePosition(runs[i].label).id))];
+      const factors = [...new Set(diluted.map((i) => runs[i].dilution).filter((f) => Number.isFinite(f) && f > 1))];
       const notes = [];
       if (unbcSample == null) notes.push("No UNBC water in this block to check the dilutions against.");
       if (unbcDup == null) notes.push("No UNBC water duplicate in this block.");
       if (unbcSpike == null) notes.push("No spiked UNBC water in this block.");
       batches.push({
         id: `${block.index}-dil`,
-        letter: letters[0] ?? "",
+        // As the analysts name a dilution batch: its letters and the dilution, "L&M_10X Dil".
+        letter: letters.length ? `${letters.join("&")}${factors.length === 1 ? `_${factors[0]}X Dil` : ""}` : "",
         label: `Dilutions${ids.length ? ` · ${ids.join(", ")}` : ""}`,
         blockIndex: block.index,
         material: "dilution",
@@ -319,6 +366,7 @@ export function planQcBatches(extract, { solid: solidDefaults } = {}) {
 // ── scoring ────────────────────────────────────────────────────────────────────
 
 const SOLID_RL = new Map(SOLID_REPORTABLE_LIMITS.map(([line, rl, below]) => [normalizeAnalyteLabel(line), { rl, below }]));
+const CANFOR_RL = new Map(CANFOR_PULP_ASH_REPORTABLE_LIMITS.map(([line, rl, below]) => [normalizeAnalyteLabel(line), { rl, below }]));
 const WATER_RL = new Map(WATER_REPORTABLE_LIMITS.map(([line, rl, below]) => [normalizeAnalyteLabel(line), { rl, below }]));
 
 /**
@@ -338,7 +386,7 @@ export function withReportableLimits(analytes) {
 const exported = exportNumber;
 
 /** The rows read as concentrations (mg/kg) against the solids RL in the solids template. */
-const SOLID_CONC_ROLES = new Set(["sample", "duplicate", "lfmBackground", "lfmSpike"]);
+const SOLID_CONC_ROLES = new Set(["sample", "duplicate", "lfmBackground", "lfmSpike", "triplicate"]);
 
 /** Rows whose over-range readings the lab replaces with the sample's dilution. */
 const SUBSTITUTABLE_ROLES = new Set(["sample", "duplicate", "lfmBackground", "lfmSpike"]);
@@ -405,13 +453,13 @@ export function scorePlannedBatch(batch, extract, { analytes: given, criteria, u
   const runs = extract.runs;
   const solid = batch.material === "solid";
   const amounts = solid ? solidSpikeAmounts(batch.solid) : null;
-  const reportedHere = new Set(REPORTED_METALS[solid ? "solid" : "water"]);
+  const reportedHere = new Set(REPORTED_METALS[batch.template] ?? REPORTED_METALS[solid ? "solid" : "water"]);
   const isHg = (label) => /^Hg /.test(label);
 
   // role -> key -> { reportable, calcValue, raw, adjusted }
   const measured = new Map();
-  for (const role of PLAN_ROLES) {
-    const index = batch.roles[role];
+  for (const role of [...PLAN_ROLES, "triplicate"]) {
+    const index = role === "triplicate" ? batch.triplicate ?? null : batch.roles[role];
     if (index == null) continue;
     const run = runs[index];
     const perAnalyte = {};
@@ -419,7 +467,7 @@ export function scorePlannedBatch(batch, extract, { analytes: given, criteria, u
     for (const a of analytes) {
       const asConc = solid && SOLID_CONC_ROLES.has(role);
       const limit = asConc
-        ? SOLID_RL.get(a.key) ?? { rl: a.detectionLimit, below: a.belowLabel }
+        ? (batch.template === "canfor" ? CANFOR_RL : SOLID_RL).get(a.key) ?? { rl: a.detectionLimit, below: a.belowLabel }
         : { rl: a.detectionLimit, below: a.belowLabel };
       let source = run;
       let kind = asConc ? "adjusted" : "unadjusted";
@@ -504,6 +552,12 @@ export function scorePlannedBatch(batch, extract, { analytes: given, criteria, u
           unit = r.note || "%RPD";
           status = r.value === null ? (r.note === "Both <RL" ? "PASS" : "n/a") : classify(r.value, rpdRange);
           extra = { pair: [other.calcValue, m.calcValue], rl: m.rl };
+          // A failed duplicate the triplicate answers: the sample and triplicate agree.
+          const trip = measured.get("triplicate")?.[a.key];
+          if (trip && status === "FAIL") {
+            const t = rpd(other.calcValue, trip.calcValue);
+            extra.triplicate = { label: runs[batch.triplicate].label, rpd: t.value, pass: t.value === null ? t.note === "Both <RL" : classify(t.value, rpdRange) === "PASS" };
+          }
           // Waters carry an uncertainty budget: show the pair's U(c) on every line it covers.
           if (!solid && other.calcValue != null && m.calcValue != null) {
             const r1 = other.adjusted ?? other.calcValue;
@@ -528,6 +582,7 @@ export function scorePlannedBatch(batch, extract, { analytes: given, criteria, u
   // The band exactly as scored: what the workbook's green (and, for solids, purple) cells hold.
   const band = {};
   for (const [role, values] of measured) {
+    if (role === "triplicate") continue;
     const out = { label: runs[batch.roles[role]].label, values: {}, substituted: {} };
     for (const a of analytes) {
       const m = values[a.key];
@@ -593,12 +648,51 @@ export const COMMENT_CONDITIONS = Object.freeze([
   { code: "e", legend: "Duplicate within 2.2X RL", text: "Duplicates within 2.2X RL" },
   { code: "f", legend: "IPC Blank within 2.2X RL", text: "IPC Blank within 2.2X RL" },
   { code: "u", legend: "Duplicate within measurement uncertainty (k=2, waters)", text: "Duplicate within uncertainty U(c), k=2" },
+  // Not in the workbook's legend, but how the analysts write them (2026 QC workbooks):
+  // a recovery that rounds to its limit passes ("Instrument ICV rounded to 105 (Pass). Results
+  // will be reported with one less decimal place"), and a failure nothing explains is stated,
+  // with what to do ("Duplicates Failed (RPD 71%)", "LFB (Failed) need to redigest for Cr").
+  { code: "r", legend: "Recovery rounds to its limit (Pass); reported with one less decimal place", text: "{check} rounded to {limit} (Pass). Results will be reported with one less decimal place" },
+  { code: "x", legend: "A failure no condition explains, stated with what to do", text: "{failure}" },
+  { code: "t", legend: "Duplicate failed, the sample and its triplicate agree (Pass)", text: "{sample} and {triplicate} are good (Pass)" },
 ]);
 
 const CONDITION = Object.fromEntries(COMMENT_CONDITIONS.map((c) => [c.code, c]));
 
 function inRange(value, range) {
   return typeof value === "number" && Number.isFinite(value) && value >= range[0] && value <= range[1];
+}
+
+/** The recovery checks and their acceptance ranges, as the SUMMARY TABLE scores them. */
+const RECOVERY_RANGES = (criteria) => [
+  ["ccvCalib", criteria.ranges.ccv],
+  ["ccvBatch", criteria.ranges.ccv],
+  ["digestLfb", criteria.ranges.lfb],
+  ["instLfb", criteria.ranges.lfb],
+  // (Not the interference check: the analysts leave its failures be, rounded or not.)
+  ["icv", criteria.ranges.icv],
+];
+const ROUNDED_NAME = { ccvCalib: "CCV5 after calibration", ccvBatch: "CCV5 after batch", digestLfb: "Digest LFB", instLfb: "Instrument LFB", interference: "Interference check", icv: "Instrument ICV" };
+
+/**
+ * The failures no condition explains, in the analysts' words: what failed and what it calls for
+ * ("Digest LFB failed, redigest and rerun for Cr"; "CCV5 after batch failed, Instrument ICV
+ * failed, rerun the samples for S"; "Duplicates failed (RPD 71%)").
+ */
+function failureStatements(keys, cells, { symbol }) {
+  if (!keys.length) return "";
+  const said = [];
+  const digest = keys.filter((k) => k === "lrb" || k === "digestLfb");
+  const instrument = keys.filter((k) => ["ccvCalib", "ccvBatch", "instLfb", "interference", "icv", "ipcBlank"].includes(k));
+  const name = { ipcBlank: "IPC Blank", ccvCalib: "CCV5 after calibration", ccvBatch: "CCV5 after batch", instLfb: "Instrument LFB", interference: "Interference check", icv: "Instrument ICV", lrb: "Digest LRB", digestLfb: "Digest LFB" };
+  if (instrument.length) said.push(`${instrument.map((k) => `${name[k]} failed`).join(", ")}, rerun the samples for ${symbol}`);
+  if (digest.length) said.push(`${digest.map((k) => `${name[k]} failed`).join(", ")}, redigest and rerun for ${symbol}`);
+  if (keys.includes("duplicate")) {
+    const rpd = cells.duplicate.value;
+    said.push(`Duplicates failed${typeof rpd === "number" ? ` (RPD ${Math.round(rpd)}%)` : ""}`);
+  }
+  if (keys.includes("lfmSpike")) said.push("LFM spike failed");
+  return said.join("; ");
 }
 
 /**
@@ -612,12 +706,12 @@ function inRange(value, range) {
  * @param {object} options.criteria
  * @param {Array<{label,key,detectionLimit}>} options.analytes
  */
-export function qcSummaryTable(scored, { material, criteria, analytes: given, solid: solidOptions = null }) {
+export function qcSummaryTable(scored, { material, template = null, sampleLabel = null, criteria, analytes: given, solid: solidOptions = null }) {
   const analytes = withReportableLimits(given);
   const solid = material === "solid";
   const byCheck = new Map(scored.checks.map((check) => [check.key, new Map(check.results.map((r) => [r.key, r]))]));
   const rlByKey = new Map(analytes.map((a) => [a.key, a.detectionLimit]));
-  const reported = new Set(REPORTED_METALS[solid ? "solid" : "water"]);
+  const reported = new Set((template && REPORTED_METALS[template]) || REPORTED_METALS[solid ? "solid" : "water"]);
   const rpdLimit = solid ? (Number.isFinite(solidOptions?.rpdLimit) ? solidOptions.rpdLimit : SOLID_RPD_LIMIT) : criteria.ranges.rpd[1];
 
   const rows = QC_SUMMARY_ELEMENTS.map(([element, unit, line]) => {
@@ -658,6 +752,17 @@ export function qcSummaryTable(scored, { material, criteria, analytes: given, so
     const comments = [];
     const rl = rlByKey.get(key);
     const failed = (k) => cells[k].verdict === "FAIL";
+    // A recovery that rounds (to a whole percent) onto its limit passes, one decimal fewer.
+    const rounded = new Set();
+    for (const [check, range] of RECOVERY_RANGES(criteria)) {
+      const value = cells[check].value;
+      if (!reported.has(element) || !failed(check) || typeof value !== "number") continue;
+      const whole = Math.round(value);
+      if (whole < range[0] || whole > range[1]) continue;
+      rounded.add(check);
+      const label = SUMMARY_COLUMNS.find((c) => c.key === check)?.label ?? check;
+      comments.push({ ...CONDITION.r, text: CONDITION.r.text.replace("{check}", ROUNDED_NAME[check] ?? label).replace("{limit}", String(whole)) });
+    }
     if (failed("ipcBlank")) {
       const ipc = result("ipcBlank");
       if (typeof rl === "number" && typeof ipc?.calcValue === "number" && ipc.calcValue < 2.2 * rl) comments.push(CONDITION.f);
@@ -671,7 +776,11 @@ export function qcSummaryTable(scored, { material, criteria, analytes: given, so
     // failed duplicate in the app and on the uncertainty check sheet, but stays out of the
     // Comments column, which carries the lab's own conditions (a–f) only.
     const notes = [];
-    if (failed("duplicate") && dup?.pair) {
+    if (failed("duplicate") && dup?.triplicate?.pass) {
+      // The analysts' own: "A05 and A07 are good (Pass)" — the sample and its triplicate agree.
+      const at = (label) => parsePosition(label)?.letter + String(parsePosition(label)?.position ?? "").padStart(2, "0");
+      comments.push({ ...CONDITION.t, text: CONDITION.t.text.replace("{sample}", at(sampleLabel ?? "")).replace("{triplicate}", at(dup.triplicate.label)) });
+    } else if (failed("duplicate") && dup?.pair) {
       const [r1, r2] = dup.pair;
       const dupRl = dup.rl;
       if (typeof dupRl === "number" && Math.abs(r1 - r2) <= 2.2 * dupRl) comments.push(CONDITION.e);
@@ -688,9 +797,26 @@ export function qcSummaryTable(scored, { material, criteria, analytes: given, so
     const verdicts = SUMMARY_COLUMNS.map((c) => cells[c.key].verdict).filter(Boolean);
     const failures = SUMMARY_COLUMNS.filter((c) => cells[c.key].verdict === "FAIL").map((c) => c.key);
     // A failure is explained when a comment covers it.
-    const explains = { ipcBlank: ["f"], lrb: ["c", "d"], duplicate: ["e", "u"], lfmSpike: ["a", "b"] };
+    const explains = { ipcBlank: ["f"], lrb: ["c", "d"], duplicate: ["e", "u", "t"], lfmSpike: ["a", "b"] };
     const codes = new Set([...comments, ...notes].map((c) => c.code));
-    const unexplained = failures.filter((k) => !(explains[k] ?? []).some((code) => codes.has(code)));
+    const unexplained = failures.filter((k) => !rounded.has(k) && !(explains[k] ?? []).some((code) => codes.has(code)));
+    // A reported element's failures that nothing explains are stated, as the analysts do.
+    // (Not the interference check: its failures are the matrix the check is made of, and the
+    // analysts leave them be.)
+    if (reported.has(element)) {
+      const symbol = String(line).split(/\s+/)[0];
+      const stated = failureStatements(unexplained.filter((k) => k !== "interference"), cells, { element, symbol });
+      if (stated) comments.push({ ...CONDITION.x, text: stated });
+    }
+    // A comment the lab's working copy of the template carries whatever the run (Silicon's,
+    // on every water workbook since January 2026) stands in for the conditions it states.
+    const standing = STANDING_COMMENTS[template ?? (solid ? "solid" : "water")]?.[element];
+    if (standing) {
+      const covered = new Set(standing.codes);
+      const kept = comments.filter((c) => !covered.has(c.code));
+      comments.length = 0;
+      comments.push({ code: "s", legend: "The template's standing comment", text: standing.text }, ...kept);
+    }
     return {
       element,
       unit,
@@ -711,6 +837,43 @@ export function qcSummaryTable(scored, { material, criteria, analytes: given, so
   return { columns: SUMMARY_COLUMNS, rows, conditions: COMMENT_CONDITIONS };
 }
 
+const ROLE_NAME = WORKBOOK_ROLE_LABELS.water;
+
+/** A planned batch with the analyst's choices of solution in place of the plan's. */
+function withRoleChoices(batch, chosen, runs) {
+  const roles = { ...batch.roles };
+  const notes = [...batch.notes];
+  const changed = [];
+  for (const [role, index] of Object.entries(chosen)) {
+    if (!PLAN_ROLES.includes(role)) continue;
+    if (index === null) roles[role] = null;
+    else if (Number.isInteger(index) && runs[index]) roles[role] = index;
+    else continue;
+    changed.push(role);
+    notes.push(`${ROLE_NAME[role] ?? role}: ${index === null ? "left empty" : runs[index].label} — the analyst's choice.`);
+  }
+  return { ...batch, roles, notes, chosenRoles: changed };
+}
+
+/**
+ * The solutions that could fill a QC row: the run's instrument checks of that kind for an
+ * instrument row, any solution with readings (calibration standards and rinses aside) for the
+ * rest. Run indices, in run order.
+ */
+export function qcRoleCandidates(extract, role) {
+  const runs = extract.runs;
+  const of = {
+    ipcBlank: (run) => IPC_BLANK.test(run.label),
+    ccvCalib: (run) => CCV_ANY.test(run.label),
+    ccvBatch: (run) => CCV_ANY.test(run.label),
+    instLfb: isInstLfb,
+    interference: isInterference,
+    icv: isIcv,
+  }[role];
+  const sampleLike = (run) => !/^(blank|standard\s*\d+|rinse|no run)$/i.test(String(run.label).trim()) && !CCV_ANY.test(run.label);
+  return runs.map((run, i) => (hasData(run) && (of ? of(run) : sampleLike(run)) ? i : -1)).filter((i) => i >= 0);
+}
+
 /**
  * Plan and score every batch of a run.
  * @param {object} options
@@ -718,12 +881,24 @@ export function qcSummaryTable(scored, { material, criteria, analytes: given, so
  * @param {object} options.criteria acceptance criteria
  * @param {{ k?: number, lines?: Array }} [options.uncertainty] the lab's edit of the uncertainty budget
  * @param {{ spike?: object, rpdLimit?: number }} [options.solid] the lab's edit of the solids set-up
+ * @param {Record<string, Record<string, number|null>>} [options.roles] the analyst's choice of
+ *   solution (a run index, or null to leave the row empty) for a batch's rows, by batch id
  * @returns {{ batches: Array<batch & { checks, summary, table }> }}
  */
-export function planQcRun(extract, { analytes, criteria, uncertainty = null, solid = null }) {
-  const batches = planQcBatches(extract, { solid }).map((batch) => {
+export function planQcRun(extract, { analytes, criteria, uncertainty = null, solid = null, roles = null }) {
+  const batches = planQcBatches(extract, { solid }).map((planned) => {
+    // The analyst's own choice of solution for a row (by batch id) goes over the plan's.
+    const chosen = roles?.[planned.id] ?? null;
+    const batch = chosen ? withRoleChoices(planned, chosen, extract.runs) : planned;
     const scored = scorePlannedBatch(batch, extract, { analytes, criteria, uncertainty, solid });
-    const table = qcSummaryTable(scored, { material: batch.material, criteria, analytes, solid });
+    const table = qcSummaryTable(scored, {
+      material: batch.material,
+      template: batch.template,
+      sampleLabel: batch.roles.sample != null ? extract.runs[batch.roles.sample].label : null,
+      criteria,
+      analytes,
+      solid,
+    });
     const rolesOut = Object.fromEntries(
       PLAN_ROLES.map((role) => {
         const index = batch.roles[role];

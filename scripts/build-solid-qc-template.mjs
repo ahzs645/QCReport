@@ -1,7 +1,10 @@
-// Derive the blank solids QC template (templates/nals-solid-qc-template.xlsx) from one of the lab's
-// filled NALS_SOLIDICPOES_QC_XL_20250725_Rev1 workbooks:
+// Derive a blank solids QC template from one of the lab's filled workbooks on that layout:
+// NALS_SOLIDICPOES_QC_XL_20250725_Rev1 (templates/nals-solid-qc-template.xlsx, the default
+// output) or Canfor's pulp-ash copy, NALS_CanforPULPASH_QC_XL_20250725_Rev1:
 //
 //   node scripts/build-solid-qc-template.mjs --source "/path/to/…_QC_….xlsx"
+//   node scripts/build-solid-qc-template.mjs --source "/path/to/…_CanforPULPASH_QC_….xlsx" \
+//     --output templates/nals-canfor-pulp-ash-qc-template.xlsx
 //
 // Everything a batch types is cleared — the header (B6, B9–B14), the spike sample amount (B21),
 // the band's names and readings (B26:DI37), the analysts' comments (P64:P116) — on both the BATCH
