@@ -773,3 +773,8 @@ export function uncertaintyCheckEdits(
 export function uncertaintyLines(): UncertaintyConstants[];
 export const COVERAGE_FACTOR: number;
 export const UNCERTAINTY_SOURCE: string;
+
+/** ICP Expert's export flag for a reading: "o" over range, "Q" a failed QC check, "u" a replicate under range, or "". */
+export function exportFlag(measurement: unknown): "" | "o" | "Q" | "u";
+/** Mark the QC checks outside their line's method limits (ICP Expert's "Q"); returns the extract. */
+export function markQcFailures<T>(extract: T, qcDefs: unknown): T;

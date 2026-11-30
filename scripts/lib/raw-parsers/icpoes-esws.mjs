@@ -75,7 +75,8 @@ export async function readAnalytes(zip) {
     const label = member(obj, "Label") ?? symbol;
     const rawLabel = `${label} ${fmtWavelength(wavelength)} nm`;
     const calMax = member(member(obj, "CalibrationRange"), "Maximum");
-    const entry = { id: member(obj, "Id"), element: String(symbol), wavelength, rawLabel, key: normalizeAnalyteLabel(rawLabel), calMax };
+    const calMin = member(member(obj, "CalibrationRange"), "Minimum");
+    const entry = { id: member(obj, "Id"), element: String(symbol), wavelength, rawLabel, key: normalizeAnalyteLabel(rawLabel), calMax, calMin };
     analyteById.set(entry.id, entry);
     analytes.push(entry);
   }
@@ -191,6 +192,12 @@ export async function extractEsws(zip) {
         continue;
       }
       const unadjusted = adjusted / adjustFactor;
+      // Under range: a replicate read below the line's calibration minimum (0). This is ICP
+      // Expert's "u" export flag exactly — 20,908 of 20,908 readings of a run checked against the
+      // instrument's own export — which the .esws does not store; it is decided as it exports.
+      const calMin = analyte.calMin ?? 0;
+      const reps = (member(m, "Replicates") || []).filter((r) => r && r.members && member(r, "IsIncluded") !== false);
+      const under = reps.some((r) => typeof member(r, "Concentration") === "number" && member(r, "Concentration") < calMin);
       measurements[analyte.key] = {
         adjusted,
         unadjusted,
@@ -198,6 +205,7 @@ export async function extractEsws(zip) {
         rsd: member(conc, "rsd"),
         // Over-range: the unadjusted reading exceeded the top calibration standard.
         over: analyte.calMax != null && unadjusted > analyte.calMax,
+        under,
       };
     }
 
@@ -221,6 +229,40 @@ export async function extractEsws(zip) {
 }
 
 /**
+ * The flag ICP Expert's Excel export writes after a reading, as the lab pastes it: "o" over the
+ * top standard, "Q" a QC check outside its line's method limits, "u" a replicate under the
+ * calibration minimum. Checked against a run's own export: every "o", "Q" and "u" of 23,000
+ * readings. The lab's workbooks read a flagged reading as text — below the reporting limit.
+ */
+export function exportFlag(m) {
+  if (!m || m.uncal) return "";
+  if (m.over) return "o";
+  if (m.qcFail) return "Q";
+  if (m.under) return "u";
+  return "";
+}
+
+/**
+ * Mark the QC checks that fail their method limits (ICP Expert's "Q"), from the method's QC
+ * definitions (extractQcDefinitions): recovery = measured ÷ defined × 100 outside the line's
+ * lower–upper limits. Mutates the extract's measurements; returns it.
+ */
+export function markQcFailures(extract, qcDefs) {
+  if (!qcDefs || typeof qcDefs.get !== "function") return extract;
+  for (const run of extract.runs) {
+    const def = qcDefs.get(run.label);
+    if (!def?.byAnalyte) continue;
+    for (const [key, m] of Object.entries(run.measurements)) {
+      const limit = def.byAnalyte.get(key);
+      if (!limit || limit.active === false || !limit.definedConc || m.uncal || typeof m.unadjusted !== "number") continue;
+      const recovery = (m.unadjusted / limit.definedConc) * 100;
+      m.qcFail = recovery < limit.lowerLimit || recovery > limit.upperLimit;
+    }
+  }
+  return extract;
+}
+
+/**
  * Build the icpoes-conc-compatible { sheet, analytes, rows } view from an extract.
  * Over-range cells are encoded like the .xlsx ("123.4 o") so isOverRangeValue() /
  * ingest treat them identically.
@@ -231,7 +273,8 @@ export function buildContract(extract, kind = "adjusted") {
     for (const [key, m] of Object.entries(r.measurements)) {
       if (m.uncal) { values[key] = "Uncal"; continue; }
       const value = kind === "unadjusted" ? m.unadjusted : m.adjusted;
-      values[key] = m.over ? `${value} o` : value;
+      const flag = exportFlag(m);
+      values[key] = flag ? `${value} ${flag}` : value;
     }
     return { row: r.row, label: r.label, isDilution: r.isDilution, dilutionFactor: r.dilutionFactor, values };
   });

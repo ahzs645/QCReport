@@ -11,7 +11,7 @@
 import JSZip from "jszip";
 import { buildSpec, findHeaderFields, getClientSamples, loadWorkbook } from "./results-workbook.mjs";
 import { isIcpoesConcWorkbook, parseIcpoesConcWorkbook } from "./raw-parsers/icpoes-conc.mjs";
-import { buildContract, extractEsws, isEswsZip } from "./raw-parsers/icpoes-esws.mjs";
+import { buildContract, extractEsws, isEswsZip, markQcFailures } from "./raw-parsers/icpoes-esws.mjs";
 import { extractDefinedConcentrations, extractQcDefinitions } from "./raw-parsers/esws-explore.mjs";
 import { isHotBlockWorkbook, isLabelsWorkbook, parseHotBlock, parseLabels, buildIdentityIndex } from "./raw-parsers/sample-prep.mjs";
 import { normalizeSampleId } from "./raw-parsers/normalize.mjs";
@@ -87,12 +87,14 @@ export async function loadDrops(files) {
         // lines in a routine run — far too much to decode up front for data a viewer
         // reads a dozen cells of, so they are pulled per cell and that needs the zip
         // still open.
+        const qcDefs = await extractQcDefinitions(zip);
         rawEsws = {
           name: f.name,
           zip,
-          extract: await extractEsws(zip),
+          // The QC checks that fail their method limits carry ICP Expert's "Q", as the export does.
+          extract: markQcFailures(await extractEsws(zip), qcDefs),
           defined: await extractDefinedConcentrations(zip),
-          qcDefs: await extractQcDefinitions(zip),
+          qcDefs,
         };
         continue;
       }

@@ -38,6 +38,7 @@ import { reportableValue } from "./formula-engine.mjs";
 import { toNumber } from "./sheet-utils.mjs";
 import { baseSampleId, isDilution, normalizeAnalyteLabel, normalizeSampleId } from "./raw-parsers/normalize.mjs";
 import { COVERAGE_FACTOR, duplicateUncertainty, uncertaintyTable } from "./uncertainty.mjs";
+import { exportFlag } from "./raw-parsers/icpoes-esws.mjs";
 import { QC_SUMMARY_ELEMENTS, REPORTED_METALS, SOLID_REPORTABLE_LIMITS, WATER_REPORTABLE_LIMITS } from "./data/qc-workbook-reference.mjs";
 
 export { QC_SUMMARY_ELEMENTS, REPORTED_METALS, SOLID_REPORTABLE_LIMITS, WATER_REPORTABLE_LIMITS };
@@ -218,9 +219,14 @@ export function planQcBatches(extract, { solid: solidDefaults } = {}) {
       if (material === "solid") {
         roles.lfmBackground = roles.duplicate;
       } else if (roles.sample != null) {
-        // The sample at the spike's dilution, else any dilution of it, else the sample itself.
+        // The sample at the spike's dilution, else any dilution of it, else the sample itself. The
+        // dilutions are often run in a later block, with the run's other re-runs, so the whole run
+        // is searched, nearest first.
         const base = normalizeSampleId(baseSampleId(runs[roles.sample].label));
-        const dilutions = rows.filter((i) => isDilution(runs[i].label) && normalizeSampleId(baseSampleId(runs[i].label)) === base);
+        const dilutions = runs
+          .map((_, i) => i)
+          .filter((i) => hasData(runs[i]) && isDilution(runs[i].label) && normalizeSampleId(baseSampleId(runs[i].label)) === base)
+          .sort((x, y) => Math.abs(x - roles.sample) - Math.abs(y - roles.sample));
         const spikeDilution = roles.lfmSpike != null ? runs[roles.lfmSpike].dilution : null;
         roles.lfmBackground = dilutions.find((i) => runs[i].dilution === spikeDilution) ?? dilutions[0] ?? roles.sample;
         if (roles.lfmBackground === roles.sample && spikeDilution > 1) {
@@ -346,7 +352,8 @@ export function rawReading(run, key, kind = "unadjusted") {
   const value = kind === "adjusted" ? m.adjusted : m.unadjusted;
   if (value == null) return null;
   const shown = exported(value);
-  return m.over ? `${shown.toFixed(EXPORT_DECIMALS)} o` : shown;
+  const flag = exportFlag(m);
+  return flag ? `${shown.toFixed(EXPORT_DECIMALS)} ${flag}` : shown;
 }
 
 function reportable(raw, limit) {

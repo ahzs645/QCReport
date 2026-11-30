@@ -19,7 +19,7 @@ export { loadWorkbook, buildSpec, getClientSamples, getSamples, findHeaderFields
 
 // Raw instrument parsers.
 export { parseIcpoesConcWorkbook, isIcpoesConcWorkbook } from "../scripts/lib/raw-parsers/icpoes-conc.mjs";
-export { extractEsws, buildContract, isEswsZip } from "../scripts/lib/raw-parsers/icpoes-esws.mjs";
+export { extractEsws, buildContract, isEswsZip, exportFlag, markQcFailures } from "../scripts/lib/raw-parsers/icpoes-esws.mjs";
 export { parseIcWorkbook, isIcWorkbook } from "../scripts/lib/raw-parsers/ic-cdet.mjs";
 export { parseHotBlock, parseLabels, buildIdentityIndex, isHotBlockWorkbook, isLabelsWorkbook } from "../scripts/lib/raw-parsers/sample-prep.mjs";
 
