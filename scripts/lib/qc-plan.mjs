@@ -38,7 +38,7 @@ import { reportableValue } from "./formula-engine.mjs";
 import { toNumber } from "./sheet-utils.mjs";
 import { baseSampleId, isDilution, normalizeAnalyteLabel, normalizeSampleId } from "./raw-parsers/normalize.mjs";
 import { COVERAGE_FACTOR, duplicateUncertainty, uncertaintyTable } from "./uncertainty.mjs";
-import { exportFlag } from "./raw-parsers/icpoes-esws.mjs";
+import { EXPORT_DECIMALS, exportFlag, exportNumber } from "./raw-parsers/icpoes-esws.mjs";
 import { QC_SUMMARY_ELEMENTS, REPORTED_METALS, SOLID_REPORTABLE_LIMITS, WATER_REPORTABLE_LIMITS } from "./data/qc-workbook-reference.mjs";
 
 export { QC_SUMMARY_ELEMENTS, REPORTED_METALS, SOLID_REPORTABLE_LIMITS, WATER_REPORTABLE_LIMITS };
@@ -320,9 +320,7 @@ export function withReportableLimits(analytes) {
   });
 }
 
-/** The instrument's Excel export, which the lab pastes, carries four decimals. */
-const EXPORT_DECIMALS = 4;
-const exported = (value) => Math.round(value * 10 ** EXPORT_DECIMALS) / 10 ** EXPORT_DECIMALS;
+const exported = exportNumber;
 
 /** The rows read as concentrations (mg/kg) against the solids RL in the solids template. */
 const SOLID_CONC_ROLES = new Set(["sample", "duplicate", "lfmBackground", "lfmSpike"]);

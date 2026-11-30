@@ -21,6 +21,12 @@ import { DEFAULT_QC_CRITERIA, parseQcCriteria, runQcCheck } from "./qc-engine.mj
 import { planQcRun } from "./qc-plan.mjs";
 import { computeReportMatrix, detectClientSamples, reportableAnalyteKeys } from "./report-compute.mjs";
 
+/** "2026NALS02635 A08 (Filtered after digestion)" → "2026nals02635 a08": the tube, as the prep sheets key it. */
+function tubeKey(label) {
+  const m = String(label ?? "").match(/(\d{4}\s*NALS\s*\d+)\s+([A-Z]\s*\d{1,3})\b/i);
+  return m ? normalizeSampleId(`${m[1].replace(/\s+/g, "")} ${m[2].replace(/\s+/g, "")}`) : normalizeSampleId(label);
+}
+
 /** Classify a loaded workbook by its sheets. */
 export function classifyWorkbook(wb) {
   if (wb.getWorksheet("BATCH")) return "qc";
@@ -42,7 +48,9 @@ export function applyIdentity(samples, index, { fromResults }) {
   const warnings = [];
   const out = [];
   for (const s of samples) {
-    const id = index.get(normalizeSampleId(s.id));
+    // The run's label may carry a note after the position ("2026NALS02635 A08 (Filtered after
+    // digestion)"); the prep sheets name the tube by id and position alone.
+    const id = index.get(normalizeSampleId(s.id)) ?? index.get(tubeKey(s.id));
     if (id?.prepRole && !fromResults) {
       // A detected "client" row that prep records as QC/prep — exclude it.
       warnings.push({ kind: "prep_row_excluded", id: s.id, role: id.prepRole, name: id.sampleName });

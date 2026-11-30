@@ -228,6 +228,10 @@ export async function extractEsws(zip) {
   return { analytes, runs };
 }
 
+/** ICP Expert's Excel export writes every concentration to four decimals. */
+export const EXPORT_DECIMALS = 4;
+export const exportNumber = (value) => Math.round(value * 10 ** EXPORT_DECIMALS) / 10 ** EXPORT_DECIMALS;
+
 /**
  * The flag ICP Expert's Excel export writes after a reading, as the lab pastes it: "o" over the
  * top standard, "Q" a QC check outside its line's method limits, "u" a replicate under the
@@ -272,9 +276,11 @@ export function buildContract(extract, kind = "adjusted") {
     const values = {};
     for (const [key, m] of Object.entries(r.measurements)) {
       if (m.uncal) { values[key] = "Uncal"; continue; }
-      const value = kind === "unadjusted" ? m.unadjusted : m.adjusted;
+      // As the instrument's Excel export gives it — four decimals, a flag after the number —
+      // since that export is what the lab pastes into its workbooks.
+      const value = exportNumber(kind === "unadjusted" ? m.unadjusted : m.adjusted);
       const flag = exportFlag(m);
-      values[key] = flag ? `${value} ${flag}` : value;
+      values[key] = flag ? `${value.toFixed(EXPORT_DECIMALS)} ${flag}` : value;
     }
     return { row: r.row, label: r.label, isDilution: r.isDilution, dilutionFactor: r.dilutionFactor, values };
   });
