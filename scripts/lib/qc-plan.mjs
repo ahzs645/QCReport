@@ -324,6 +324,10 @@ const SOLID_CONC_ROLES = new Set(["sample", "duplicate", "lfmBackground", "lfmSp
 /** Rows whose over-range readings the lab replaces with the sample's dilution. */
 const SUBSTITUTABLE_ROLES = new Set(["sample", "duplicate", "lfmBackground", "lfmSpike"]);
 
+/** An emission line's element name ("Ti 336.122 nm" → "Titanium"), from the summary's own table. */
+const ELEMENT_OF_SYMBOL = new Map(QC_SUMMARY_ELEMENTS.map(([element, , line]) => [line.split(" ")[0].replace(/-.*$/, ""), element]));
+const elementOf = (label) => ELEMENT_OF_SYMBOL.get(String(label).split(" ")[0].replace(/-.*$/, "")) ?? null;
+
 /** The re-runs of a solution at a dilution, least diluted first. */
 function dilutionsOf(runs, index) {
   const base = normalizeSampleId(baseSampleId(runs[index].label));
@@ -381,6 +385,7 @@ export function scorePlannedBatch(batch, extract, { analytes: given, criteria, u
   const runs = extract.runs;
   const solid = batch.material === "solid";
   const amounts = solid ? solidSpikeAmounts(batch.solid) : null;
+  const reportedHere = new Set(REPORTED_METALS[solid ? "solid" : "water"]);
   const isHg = (label) => /^Hg /.test(label);
 
   // role -> key -> { reportable, calcValue, raw, adjusted }
@@ -399,8 +404,10 @@ export function scorePlannedBatch(batch, extract, { analytes: given, criteria, u
       let source = run;
       let kind = asConc ? "adjusted" : "unadjusted";
       // An over-range reading is answered by the sample's dilution, as the analyst pastes it
-      // (the yellow cells): the least-diluted re-run that reads inside the curve, as reported.
-      if (run.measurements?.[a.key]?.over) {
+      // (the yellow cells): the least-diluted re-run that reads inside the curve, as reported —
+      // for the elements the template reports (both their lines). An element nobody reports keeps
+      // its over-range reading, as in the lab's copies.
+      if (run.measurements?.[a.key]?.over && reportedHere.has(elementOf(a.label))) {
         const answer = dilutions.find((i) => {
           const m = runs[i].measurements?.[a.key];
           return m && !m.uncal && !m.over && m.adjusted != null;
