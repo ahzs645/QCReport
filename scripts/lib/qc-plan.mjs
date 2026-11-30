@@ -495,7 +495,18 @@ export function scorePlannedBatch(batch, extract, { analytes: given, criteria })
     const index = batch.roles[key];
     checks.push({ key, role: labels[key], rawLabel: runs[index].label, run: index, kind: def.kind, results });
   }
-  return { checks, summary: { pass, fail, total: pass + fail } };
+  // The band exactly as scored: what the workbook's green (and, for solids, purple) cells hold.
+  const band = {};
+  for (const [role, values] of measured) {
+    const out = { label: runs[batch.roles[role]].label, values: {}, substituted: {} };
+    for (const a of analytes) {
+      const m = values[a.key];
+      out.values[a.label] = m.raw;
+      if (m.substitutedFrom) out.substituted[a.label] = m.substitutedFrom;
+    }
+    band[role] = out;
+  }
+  return { checks, summary: { pass, fail, total: pass + fail }, band };
 }
 
 /**
@@ -685,6 +696,7 @@ export function planQcRun(extract, { analytes, criteria }) {
       spikeAmounts: batch.material === "solid" ? solidSpikeAmounts(batch.solid) : null,
       checks: scored.checks,
       summary: scored.summary,
+      band: scored.band,
       table,
     };
   });

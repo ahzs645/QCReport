@@ -706,12 +706,32 @@ export interface PlannedBatch {
   checks: PlannedCheck[];
   summary: { pass: number; fail: number; total: number };
   table: SummaryTable;
+  /** The band as scored, by role: the solution, its readings by line label, and the lines a dilution answered. */
+  band: Partial<Record<PlanRole, PlannedBandRow>>;
 }
+export interface PlannedBandRow {
+  label: string;
+  values: Record<string, number | string | null>;
+  substituted: Record<string, string>;
+}
+export interface SolidQcHeader {
+  analyst?: string;
+  director?: string;
+  date?: Date | null;
+  clientName?: string;
+  supervisor?: string;
+  clientCompany?: string;
+  referenceFile?: string;
+  sampleCount?: string | number;
+}
+export function fillSolidQcWorkbook(templateBytes: ArrayBuffer | Uint8Array, batch: PlannedBatch, header?: SolidQcHeader): Promise<Uint8Array>;
+export function solidQcEdits(batch: PlannedBatch, header?: SolidQcHeader): Record<string, Array<{ ref: string; value: unknown }>>;
+export function excelSerial(date: Date): number | null;
 export interface QcPlan { batches: PlannedBatch[]; templates: Record<"water" | "solid", string> }
 
 export function planQcRun(extract: EswsExtract, options: { analytes: unknown[]; criteria: unknown }): QcPlan;
-export function planQcBatches(extract: EswsExtract): Array<Omit<PlannedBatch, "roleRuns" | "sampleLabels" | "spikeAmounts" | "checks" | "summary" | "table">>;
-export function scorePlannedBatch(batch: unknown, extract: EswsExtract, options: { analytes: unknown[]; criteria: unknown }): { checks: PlannedCheck[]; summary: { pass: number; fail: number; total: number } };
+export function planQcBatches(extract: EswsExtract): Array<Omit<PlannedBatch, "roleRuns" | "sampleLabels" | "spikeAmounts" | "checks" | "summary" | "table" | "band">>;
+export function scorePlannedBatch(batch: unknown, extract: EswsExtract, options: { analytes: unknown[]; criteria: unknown }): { checks: PlannedCheck[]; summary: { pass: number; fail: number; total: number }; band: PlannedBatch["band"] };
 export function qcSummaryTable(scored: { checks: PlannedCheck[] }, options: { material: QcMaterial; criteria: unknown; analytes: unknown[] }): SummaryTable;
 export function lrbComparison(blank: number, sample: number | null | undefined, rl: unknown, matrixBlank?: unknown, solid?: SolidSpike | null): { acceptable: boolean; matrixOk: boolean; rlOk: boolean; matrixVerdict: string | null; rlVerdict: string | null; note: string };
 export function solidSpikeAmounts(solid: SolidSpike | null): PlannedBatch["spikeAmounts"];

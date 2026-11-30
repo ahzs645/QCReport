@@ -192,3 +192,28 @@ describe("dropping calibration replicates", () => {
 it("solid spike amounts follow CODES B61/B62", () => {
   expect(solidSpikeAmounts({ tubeVolume: 15, stock: 100, stockHg: 10000, spikeVolume: 0.15, sampleAmount: 0.22545 }).lfmHg).toBeCloseTo(6653.359946773121, 6);
 });
+
+describe("the solids QC workbook", () => {
+  it("writes the header, spike set-up, band and comments as cell values", async () => {
+    const { solidQcEdits, excelSerial } = await import("../scripts/lib/qc-solid-workbook.mjs");
+    const batch = {
+      letter: "A",
+      sampleLabels: ["x", "y"],
+      solid: { tubeVolume: 15, stock: 100, stockHg: 10000, spikeVolume: 0.15, sampleAmount: 0.22545 },
+      band: { ipcBlank: { label: "IPC Blank", values: { "Ag 328.068 nm": 0.0005, "Al 396.152 nm": "27.4232 o" }, substituted: {} } },
+      table: { rows: [{ comment: "" }, { comment: "Spike < 30% of Sample Matrix" }] },
+    };
+    const edits = solidQcEdits(batch, { analyst: "Leila", date: new Date("2026-10-09T00:00:00Z") });
+    const at = (sheet, ref) => edits[sheet].find((c) => c.ref === ref)?.value;
+    expect(at("BATCH", "B6")).toBe("Leila");
+    expect(at("BATCH", "B9")).toBe(excelSerial(new Date("2026-10-09T00:00:00Z")));
+    expect(excelSerial(new Date("2026-10-09T00:00:00Z"))).toBe(46304);
+    expect(at("BATCH", "B21")).toBe(0.22545);
+    expect(at("BATCH", "B26")).toBe("IPC Blank");
+    expect(at("BATCH", "C26")).toBe(0.0005);
+    expect(at("BATCH", "E26")).toBe("27.4232 o");
+    expect(at("BATCH", "B29")).toBeNull();
+    expect(at("BATCH", "B14")).toBe(2);
+    expect(at("SUMMARY TABLE", "P65")).toBe("Spike < 30% of Sample Matrix");
+  });
+});

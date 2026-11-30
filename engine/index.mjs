@@ -56,6 +56,7 @@ export {
   SOLID_REPORTABLE_LIMITS,
   WATER_REPORTABLE_LIMITS,
 } from "../scripts/lib/qc-plan.mjs";
+export { fillSolidQcWorkbook, solidQcEdits, excelSerial } from "../scripts/lib/qc-solid-workbook.mjs";
 export {
   duplicateUncertainty,
   expandedUncertainty,
