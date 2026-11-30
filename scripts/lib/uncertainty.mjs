@@ -2,8 +2,11 @@
 // NALS_ICPOESLiquids_MeasurementUncertainty_XL_20261015_Rev1 computes it (Step 6):
 //
 //   θ     = √(RSD_DUP² + RSD_LT² + RSD_OTHER²)            Equation 3 (per line, from the workbook)
-//   u(c)  = √(s0² + (θ·c)²)                                Equation 1
-//   U(c)  = k · u(c),  k = 2 (≈95 %)                       Equation 2
+//   u(c)  = √(s0² + (θ·c)²) + MBlk_LT                      Equation 1
+//   U(c)  = k · √(s0² + (θ·c)²) + MBlk_LT,  k = 2 (≈95 %)   Equation 2
+//
+// MBlk_LT, the mean positive long-term method blank, enters only where it is significant (over
+// 1/3 MDL); Step 2 of the lab's workbook found it insignificant on every line, so it is 0 there.
 //
 // c is the reported concentration (mg/L). The long-term method blank is insignificant on every
 // line (Step 2), so there is no blank subtraction. The lab's own worked example
@@ -60,23 +63,26 @@ export function uncertaintyLines() {
   return [...BY_KEY.values()];
 }
 
-/** Standard uncertainty u(c) = √(s0² + (θ·c)²), or null without constants or a number. */
+const root = (c, constants) => Math.sqrt(constants.s0 ** 2 + (constants.theta * c) ** 2);
+const blankOf = (constants) => (Number.isFinite(constants?.blankMean) ? constants.blankMean : 0);
+
+/** Standard uncertainty u(c) = √(s0² + (θ·c)²) + MBlk_LT, or null without constants or a number. */
 export function standardUncertainty(c, constants) {
   if (!constants || typeof c !== "number" || !Number.isFinite(c)) return null;
-  return Math.sqrt(constants.s0 ** 2 + (constants.theta * c) ** 2);
+  return root(c, constants) + blankOf(constants);
 }
 
-/** Expanded uncertainty U(c) = k·u(c). */
+/** Expanded uncertainty U(c) = k·√(s0² + (θ·c)²) + MBlk_LT. */
 export function expandedUncertainty(c, constants, k = COVERAGE_FACTOR) {
-  const u = standardUncertainty(c, constants);
-  return u == null ? null : k * u;
+  if (!constants || typeof c !== "number" || !Number.isFinite(c)) return null;
+  return k * root(c, constants) + blankOf(constants);
 }
 
 /** One result with its uncertainty: { c, u, U, lower, upper }. */
 export function withUncertainty(c, constants, k = COVERAGE_FACTOR) {
   const u = standardUncertainty(c, constants);
   if (u == null) return null;
-  const U = k * u;
+  const U = expandedUncertainty(c, constants, k);
   return { c, u, U, lower: c - U, upper: c + U };
 }
 
@@ -107,6 +113,38 @@ export function duplicateUncertainty(r1, r2, line, k = COVERAGE_FACTOR, table = 
     overlap,
     mutual,
     pass: overlap,
-    formula: "U(c) = k·√(s0² + (θ·c)²)",
+    formula: "U(c) = k·√(s0² + (θ·c)²) + MBlk_LT",
+  };
+}
+
+/**
+ * The lab's one-line duplicate check ("Regarding Equation 2", the uncertainty-check workbook) for
+ * one pair: the cells the blank template (templates/nals-uncertainty-check-template.xlsx) leaves
+ * for a batch to fill. Its U(c), limit and chart cells are the template's own formulas.
+ * @param {ReturnType<typeof duplicateUncertainty>} pair
+ * @param {{ sample: string, duplicate: string, source?: string }} names positions as the lab writes them ("A03")
+ */
+export function uncertaintyCheckEdits(pair, { sample, duplicate, source = UNCERTAINTY_SOURCE }) {
+  const conclusion = pair.pass
+    ? "Because Uncertainty at k=2 falls within both sets, they can be considered passed for duplicates at this lower concentration"
+    : "Because the ranges at k=2 do not meet, the duplicates cannot be considered passed on uncertainty";
+  return {
+    Sheet1: [
+      { ref: "A1", value: `File used: ${source}` },
+      { ref: "B24", value: pair.line },
+      { ref: "B27", value: pair.constants.s0 },
+      { ref: "B28", value: pair.constants.theta },
+      { ref: "B29", value: pair.constants.blankMean ?? 0 },
+      { ref: "B31", value: pair.line },
+      { ref: "A33", value: sample },
+      { ref: "B33", value: pair.sample.c },
+      { ref: "A34", value: duplicate },
+      { ref: "B34", value: pair.duplicate.c },
+      { ref: "A36", value: `U(c) for ${sample}` },
+      { ref: "A37", value: `U(c) for ${duplicate}` },
+      { ref: "A40", value: sample },
+      { ref: "A41", value: duplicate },
+      { ref: "A44", value: conclusion },
+    ],
   };
 }

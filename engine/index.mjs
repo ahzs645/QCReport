@@ -65,6 +65,7 @@ export {
   uncertaintyConstants,
   uncertaintyLines,
   uncertaintyTable,
+  uncertaintyCheckEdits,
   COVERAGE_FACTOR,
   UNCERTAINTY_SOURCE,
 } from "../scripts/lib/uncertainty.mjs";

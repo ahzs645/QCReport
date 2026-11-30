@@ -766,6 +766,10 @@ export function expandedUncertainty(c: number, constants: UncertaintyConstants |
 export function standardUncertainty(c: number, constants: UncertaintyConstants | null): number | null;
 export function withUncertainty(c: number, constants: UncertaintyConstants | null, k?: number): ResultWithUncertainty | null;
 export function uncertaintyConstants(line: string, table?: Map<string, UncertaintyConstants>): UncertaintyConstants | null;
+export function uncertaintyCheckEdits(
+  pair: DuplicateUncertainty,
+  names: { sample: string; duplicate: string; source?: string },
+): { Sheet1: Array<{ ref: string; value: string | number }> };
 export function uncertaintyLines(): UncertaintyConstants[];
 export const COVERAGE_FACTOR: number;
 export const UNCERTAINTY_SOURCE: string;

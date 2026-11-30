@@ -47,3 +47,21 @@ describe("the lab's edit of the uncertainty budget", () => {
     expect(duplicateUncertainty(0.0052, 0.0068, "B 249.772 nm", 3, table).sample.U).toBeCloseTo(3 * Math.sqrt(0.001 ** 2 + (0.1 * 0.0052) ** 2), 12);
   });
 });
+
+describe("the long-term method blank and the check sheet", () => {
+  it("adds MBlk_LT outside the root, as the workbook's Equations 1 and 2 do", async () => {
+    const { standardUncertainty } = await import("../scripts/lib/uncertainty.mjs");
+    const b = { ...uncertaintyConstants("B 249.772 nm"), blankMean: 0.001 };
+    expect(expandedUncertainty(0.0052, b)).toBeCloseTo(0.0017972981301223776 + 0.001, 15);
+    expect(standardUncertainty(0.0052, b)).toBeCloseTo(0.0017972981301223776 / 2 + 0.001, 15);
+  });
+  it("fills the lab's check sheet for a pair", async () => {
+    const { uncertaintyCheckEdits } = await import("../scripts/lib/uncertainty.mjs");
+    const edits = uncertaintyCheckEdits(duplicateUncertainty(0.0052, 0.0068, "B 249.772 nm"), { sample: "A03", duplicate: "A04" }).Sheet1;
+    const at = (ref) => edits.find((e) => e.ref === ref)?.value;
+    expect(at("B24")).toBe("B 249.772 nm");
+    expect(at("B33")).toBe(0.0052);
+    expect(at("A37")).toBe("U(c) for A04");
+    expect(at("A44")).toMatch(/^Because Uncertainty at k=2 falls within both sets/);
+  });
+});
