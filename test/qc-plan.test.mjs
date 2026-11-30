@@ -149,8 +149,9 @@ describe("the summary table's comments", () => {
     expect(v.cells.duplicate.verdict).toBe("FAIL");
     expect(v.uncertainty.sample.c).toBeCloseTo(0.004, 12);
     expect(v.uncertainty.duplicate.c).toBeCloseTo(0.0055, 12);
-    expect(v.comments.map((c) => c.code)).toEqual(["e", "u"]);
-    expect(v.comment).toBe("Duplicates within 2.2X RL; Duplicate within uncertainty U(c), k=2");
+    expect(v.comments.map((c) => c.code)).toEqual(["e"]);
+    expect(v.comment).toBe("Duplicates within 2.2X RL");
+    expect(v.note).toBe("Duplicate within uncertainty U(c), k=2");
     expect(v.status).toBe("PASS*");
   });
 

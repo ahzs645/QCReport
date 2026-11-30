@@ -679,7 +679,11 @@ export interface SummaryRow {
   reported: boolean;
   cells: Record<string, SummaryCell>;
   comments: CommentCondition[];
+  /** The Comments column: the lab's conditions a–f that hold. */
   comment: string;
+  /** The app's own explanations (a duplicate within its measurement uncertainty), kept out of the workbook. */
+  notes: CommentCondition[];
+  note: string;
   uncertainty: DuplicateUncertainty | null;
   failures: string[];
   unexplained: string[];

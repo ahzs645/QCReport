@@ -654,11 +654,15 @@ export function qcSummaryTable(scored, { material, criteria, analytes: given, so
       else if (lrb?.rlVerdict?.startsWith("<")) comments.push(CONDITION.d);
     }
     let uncertainty = null;
+    // The uncertainty reading is the app's, not one of the workbook's conditions: it explains a
+    // failed duplicate in the app and on the uncertainty check sheet, but stays out of the
+    // Comments column, which carries the lab's own conditions (a–f) only.
+    const notes = [];
     if (failed("duplicate") && dup?.pair) {
       const [r1, r2] = dup.pair;
       const dupRl = dup.rl;
       if (typeof dupRl === "number" && Math.abs(r1 - r2) <= 2.2 * dupRl) comments.push(CONDITION.e);
-      if (dup.uncertainty?.pass) comments.push(CONDITION.u);
+      if (dup.uncertainty?.pass) notes.push(CONDITION.u);
     }
     if (dup?.uncertainty) uncertainty = dup.uncertainty;
     const spike = result("lfmSpike");
@@ -672,7 +676,7 @@ export function qcSummaryTable(scored, { material, criteria, analytes: given, so
     const failures = SUMMARY_COLUMNS.filter((c) => cells[c.key].verdict === "FAIL").map((c) => c.key);
     // A failure is explained when a comment covers it.
     const explains = { ipcBlank: ["f"], lrb: ["c", "d"], duplicate: ["e", "u"], lfmSpike: ["a", "b"] };
-    const codes = new Set(comments.map((c) => c.code));
+    const codes = new Set([...comments, ...notes].map((c) => c.code));
     const unexplained = failures.filter((k) => !(explains[k] ?? []).some((code) => codes.has(code)));
     return {
       element,
@@ -683,6 +687,8 @@ export function qcSummaryTable(scored, { material, criteria, analytes: given, so
       cells,
       comments,
       comment: comments.map((c) => c.text).join("; "),
+      notes,
+      note: notes.map((c) => c.text).join("; "),
       uncertainty,
       failures,
       unexplained,
