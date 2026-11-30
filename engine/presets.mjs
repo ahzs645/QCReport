@@ -27,3 +27,21 @@ export { CONTROL_CHART_INFO } from "../scripts/lib/control-chart.mjs";
 
 // How raw instrument rows are matched to workbook samples/analytes.
 export { MATCH_INFO } from "../scripts/lib/sample-match.mjs";
+
+// The run's QC planned per batch: the solids template's spike set-up and RPD limit, the
+// SUMMARY TABLE's columns and "Possible Comment Conditions", the reported metals per template.
+// (qc-plan.mjs reaches only the light modules above plus qc-diagnostics.mjs and normalize.mjs.)
+export {
+  DEFAULT_SOLID_SPIKE,
+  SOLID_RPD_LIMIT,
+  COMMENT_CONDITIONS,
+  SUMMARY_COLUMNS,
+  QC_TEMPLATES,
+  REPORTED_METALS,
+  CHECK_GROUPS,
+} from "../scripts/lib/qc-plan.mjs";
+
+// Measurement uncertainty of ICP-OES liquids: the per-line constants (s0, θ and its RSD parts)
+// read from the lab's Rev1 workbook, and the coverage factor.
+export { ICPOES_LIQUIDS_UNCERTAINTY, UNCERTAINTY_SOURCE } from "../scripts/lib/data/icpoes-liquids-uncertainty.mjs";
+export { COVERAGE_FACTOR } from "../scripts/lib/uncertainty.mjs";

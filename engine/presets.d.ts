@@ -185,3 +185,24 @@ export interface PresetBundle {
   CONTROL_CHART_INFO: typeof CONTROL_CHART_INFO;
   MATCH_INFO: typeof MATCH_INFO;
 }
+
+// ---- QC planned per batch, and measurement uncertainty ------------------------
+
+export interface SolidSpikeDefaults {
+  tubeVolume: number;
+  stock: number;
+  stockHg: number;
+  spikeVolume: number;
+  sampleAmount: number | null;
+}
+export const DEFAULT_SOLID_SPIKE: SolidSpikeDefaults;
+export const SOLID_RPD_LIMIT: number;
+export const COMMENT_CONDITIONS: ReadonlyArray<{ code: string; legend: string; text: string }>;
+export const SUMMARY_COLUMNS: ReadonlyArray<{ key: string; label: string; group: "instrument" | "digest" }>;
+export const QC_TEMPLATES: Record<"water" | "solid", string>;
+export const REPORTED_METALS: { water: readonly string[]; solid: readonly string[] };
+export const CHECK_GROUPS: { instrument: readonly string[]; digest: readonly string[] };
+/** [line, unit, s0, θ, RSD_DUP, RSD_LT, RSD_OTHER] per emission line. */
+export const ICPOES_LIQUIDS_UNCERTAINTY: ReadonlyArray<readonly [string, string, number, number, number, number, number]>;
+export const UNCERTAINTY_SOURCE: string;
+export const COVERAGE_FACTOR: number;

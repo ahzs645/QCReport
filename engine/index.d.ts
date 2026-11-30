@@ -729,7 +729,15 @@ export function solidQcEdits(batch: PlannedBatch, header?: SolidQcHeader): Recor
 export function excelSerial(date: Date): number | null;
 export interface QcPlan { batches: PlannedBatch[]; templates: Record<"water" | "solid", string> }
 
-export function planQcRun(extract: EswsExtract, options: { analytes: unknown[]; criteria: unknown }): QcPlan;
+export interface QcPlanOptions {
+  analytes: unknown[];
+  criteria: unknown;
+  /** The lab's edit of the uncertainty budget: coverage factor and per-line constants. */
+  uncertainty?: { k?: number; lines?: Array<{ line: string; s0: number; theta: number; rsdDup?: number; rsdLt?: number; rsdOther?: number }> } | null;
+  /** The lab's edit of the solids template's spike set-up and duplicate limit. */
+  solid?: { spike?: Partial<SolidSpike>; rpdLimit?: number } | null;
+}
+export function planQcRun(extract: EswsExtract, options: QcPlanOptions): QcPlan;
 export function planQcBatches(extract: EswsExtract): Array<Omit<PlannedBatch, "roleRuns" | "sampleLabels" | "spikeAmounts" | "checks" | "summary" | "table" | "band">>;
 export function scorePlannedBatch(batch: unknown, extract: EswsExtract, options: { analytes: unknown[]; criteria: unknown }): { checks: PlannedCheck[]; summary: { pass: number; fail: number; total: number }; band: PlannedBatch["band"] };
 export function qcSummaryTable(scored: { checks: PlannedCheck[] }, options: { material: QcMaterial; criteria: unknown; analytes: unknown[] }): SummaryTable;
@@ -752,11 +760,12 @@ export const REPORTED_METALS: { water: readonly string[]; solid: readonly string
 export const SOLID_REPORTABLE_LIMITS: ReadonlyArray<readonly [string, number | string, string]>;
 export const WATER_REPORTABLE_LIMITS: ReadonlyArray<readonly [string, number | string, string]>;
 
-export function duplicateUncertainty(r1: number, r2: number, line: string, k?: number): DuplicateUncertainty | null;
+export function duplicateUncertainty(r1: number, r2: number, line: string, k?: number, table?: Map<string, UncertaintyConstants>): DuplicateUncertainty | null;
+export function uncertaintyTable(lines: NonNullable<NonNullable<QcPlanOptions["uncertainty"]>["lines"]>): Map<string, UncertaintyConstants>;
 export function expandedUncertainty(c: number, constants: UncertaintyConstants | null, k?: number): number | null;
 export function standardUncertainty(c: number, constants: UncertaintyConstants | null): number | null;
 export function withUncertainty(c: number, constants: UncertaintyConstants | null, k?: number): ResultWithUncertainty | null;
-export function uncertaintyConstants(line: string): UncertaintyConstants | null;
+export function uncertaintyConstants(line: string, table?: Map<string, UncertaintyConstants>): UncertaintyConstants | null;
 export function uncertaintyLines(): UncertaintyConstants[];
 export const COVERAGE_FACTOR: number;
 export const UNCERTAINTY_SOURCE: string;

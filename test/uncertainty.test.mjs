@@ -37,3 +37,13 @@ describe("ICP-OES liquids measurement uncertainty", () => {
     expect(uncertaintyLines()).toHaveLength(103);
   });
 });
+
+describe("the lab's edit of the uncertainty budget", () => {
+  it("takes edited constants for a line and keeps the workbook's for the rest", async () => {
+    const { uncertaintyTable } = await import("../scripts/lib/uncertainty.mjs");
+    const table = uncertaintyTable([{ line: "B 249.772 nm", s0: 0.001, theta: 0.1 }]);
+    expect(expandedUncertainty(0.01, uncertaintyConstants("B 249.772 nm", table))).toBeCloseTo(2 * Math.sqrt(0.001 ** 2 + 0.001 ** 2), 12);
+    expect(uncertaintyConstants("Al 396.152 nm", table).s0).toBeCloseTo(0.0023190004652640195, 15);
+    expect(duplicateUncertainty(0.0052, 0.0068, "B 249.772 nm", 3, table).sample.U).toBeCloseTo(3 * Math.sqrt(0.001 ** 2 + (0.1 * 0.0052) ** 2), 12);
+  });
+});

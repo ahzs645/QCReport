@@ -37,7 +37,7 @@ import {
 import { reportableValue } from "./formula-engine.mjs";
 import { toNumber } from "./sheet-utils.mjs";
 import { baseSampleId, isDilution, normalizeAnalyteLabel, normalizeSampleId } from "./raw-parsers/normalize.mjs";
-import { duplicateUncertainty } from "./uncertainty.mjs";
+import { COVERAGE_FACTOR, duplicateUncertainty, uncertaintyTable } from "./uncertainty.mjs";
 import { QC_SUMMARY_ELEMENTS, REPORTED_METALS, SOLID_REPORTABLE_LIMITS, WATER_REPORTABLE_LIMITS } from "./data/qc-workbook-reference.mjs";
 
 export { QC_SUMMARY_ELEMENTS, REPORTED_METALS, SOLID_REPORTABLE_LIMITS, WATER_REPORTABLE_LIMITS };
@@ -185,8 +185,9 @@ function instrumentRoles(runs, block, indices) {
  * @returns {Array<{ id, letter, label, blockIndex, material, template, dilutionOf, roles, solid, samples, notes }>}
  *   roles: { [role]: run index | null }
  */
-export function planQcBatches(extract) {
+export function planQcBatches(extract, { solid: solidDefaults } = {}) {
   const runs = extract.runs;
+  const spikeDefaults = { ...DEFAULT_SOLID_SPIKE, ...(solidDefaults?.spike || {}) };
   const batches = [];
   for (const block of calibrationBlocks(runs)) {
     const indices = [];
@@ -231,11 +232,11 @@ export function planQcBatches(extract) {
         const spikeRun = roles.lfmSpike != null ? runs[roles.lfmSpike] : null;
         const lfbRun = roles.digestLfb != null ? runs[roles.digestLfb] : null;
         solid = {
-          ...DEFAULT_SOLID_SPIKE,
-          tubeVolume: spikeRun?.volume > 0 ? spikeRun.volume : DEFAULT_SOLID_SPIKE.tubeVolume,
+          ...spikeDefaults,
+          tubeVolume: spikeRun?.volume > 0 ? spikeRun.volume : spikeDefaults.tubeVolume,
           sampleAmount: spikeRun?.weight > 0 ? spikeRun.weight : null,
           // The digest LFB is entered with the spike volume as its "weight" (0.15 mL into 15 mL).
-          spikeVolume: lfbRun && lfbRun.weight > 0 && lfbRun.weight < 1 ? lfbRun.weight : DEFAULT_SOLID_SPIKE.spikeVolume,
+          spikeVolume: lfbRun && lfbRun.weight > 0 && lfbRun.weight < 1 ? lfbRun.weight : spikeDefaults.spikeVolume,
         };
       }
       const ids = new Set(rows.map((i) => parsePosition(runs[i].label).id));
@@ -373,7 +374,9 @@ export function solidSpikeAmounts(solid) {
  * @param {object} options.criteria parseQcCriteria() / DEFAULT_QC_CRITERIA
  * @returns {{ checks, summary }} same shape as runQcCheck(), each result also carrying calcValue and raw
  */
-export function scorePlannedBatch(batch, extract, { analytes: given, criteria }) {
+export function scorePlannedBatch(batch, extract, { analytes: given, criteria, uncertainty = null, solid: solidOptions = null }) {
+  const uTable = uncertainty?.lines ? uncertaintyTable(uncertainty.lines) : undefined;
+  const k = Number.isFinite(uncertainty?.k) ? uncertainty.k : COVERAGE_FACTOR;
   const analytes = withReportableLimits(given);
   const runs = extract.runs;
   const solid = batch.material === "solid";
@@ -421,7 +424,7 @@ export function scorePlannedBatch(batch, extract, { analytes: given, criteria })
   }
 
   const labels = WORKBOOK_ROLE_LABELS[solid ? "solid" : "water"];
-  const rpdRange = solid ? [0, SOLID_RPD_LIMIT] : criteria.ranges.rpd;
+  const rpdRange = solid ? [0, Number.isFinite(solidOptions?.rpdLimit) ? solidOptions.rpdLimit : SOLID_RPD_LIMIT] : criteria.ranges.rpd;
   const checks = [];
   let pass = 0;
   let fail = 0;
@@ -478,7 +481,7 @@ export function scorePlannedBatch(batch, extract, { analytes: given, criteria })
           if (!solid && other.calcValue != null && m.calcValue != null) {
             const r1 = other.adjusted ?? other.calcValue;
             const r2 = m.adjusted ?? m.calcValue;
-            const u = duplicateUncertainty(r1, r2, a.label);
+            const u = duplicateUncertainty(r1, r2, a.label, k, uTable);
             if (u) extra.uncertainty = u;
           }
         }
@@ -582,13 +585,13 @@ function inRange(value, range) {
  * @param {object} options.criteria
  * @param {Array<{label,key,detectionLimit}>} options.analytes
  */
-export function qcSummaryTable(scored, { material, criteria, analytes: given }) {
+export function qcSummaryTable(scored, { material, criteria, analytes: given, solid: solidOptions = null }) {
   const analytes = withReportableLimits(given);
   const solid = material === "solid";
   const byCheck = new Map(scored.checks.map((check) => [check.key, new Map(check.results.map((r) => [r.key, r]))]));
   const rlByKey = new Map(analytes.map((a) => [a.key, a.detectionLimit]));
   const reported = new Set(REPORTED_METALS[solid ? "solid" : "water"]);
-  const rpdLimit = solid ? SOLID_RPD_LIMIT : criteria.ranges.rpd[1];
+  const rpdLimit = solid ? (Number.isFinite(solidOptions?.rpdLimit) ? solidOptions.rpdLimit : SOLID_RPD_LIMIT) : criteria.ranges.rpd[1];
 
   const rows = QC_SUMMARY_ELEMENTS.map(([element, unit, line]) => {
     const key = normalizeAnalyteLabel(line);
@@ -677,12 +680,17 @@ export function qcSummaryTable(scored, { material, criteria, analytes: given }) 
 
 /**
  * Plan and score every batch of a run.
+ * @param {object} options
+ * @param {Array} options.analytes the QC template's lines (and RLs, where it has them)
+ * @param {object} options.criteria acceptance criteria
+ * @param {{ k?: number, lines?: Array }} [options.uncertainty] the lab's edit of the uncertainty budget
+ * @param {{ spike?: object, rpdLimit?: number }} [options.solid] the lab's edit of the solids set-up
  * @returns {{ batches: Array<batch & { checks, summary, table }> }}
  */
-export function planQcRun(extract, { analytes, criteria }) {
-  const batches = planQcBatches(extract).map((batch) => {
-    const scored = scorePlannedBatch(batch, extract, { analytes, criteria });
-    const table = qcSummaryTable(scored, { material: batch.material, criteria, analytes });
+export function planQcRun(extract, { analytes, criteria, uncertainty = null, solid = null }) {
+  const batches = planQcBatches(extract, { solid }).map((batch) => {
+    const scored = scorePlannedBatch(batch, extract, { analytes, criteria, uncertainty, solid });
+    const table = qcSummaryTable(scored, { material: batch.material, criteria, analytes, solid });
     const rolesOut = Object.fromEntries(
       PLAN_ROLES.map((role) => {
         const index = batch.roles[role];

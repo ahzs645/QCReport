@@ -35,9 +35,24 @@ const BY_KEY = new Map(
   ]),
 );
 
+/**
+ * A constants table from a list of lines — the lab's own edit of the budget (the presets) in
+ * place of the workbook's. Lines left out of the list keep the workbook's constants.
+ * @param {Array<{ line: string, s0: number, theta: number, rsdDup?: number, rsdLt?: number, rsdOther?: number, unit?: string }>} lines
+ */
+export function uncertaintyTable(lines) {
+  const table = new Map(BY_KEY);
+  for (const entry of lines || []) {
+    if (!entry || typeof entry.line !== "string" || !Number.isFinite(entry.s0) || !Number.isFinite(entry.theta)) continue;
+    const key = normalizeAnalyteLabel(entry.line);
+    table.set(key, Object.freeze({ ...BY_KEY.get(key), blankMean: 0, rsdDup: null, rsdLt: null, rsdOther: null, unit: "mg/L", ...entry }));
+  }
+  return table;
+}
+
 /** The workbook's constants for one emission line ("B 249.772 nm"), or null where it has none. */
-export function uncertaintyConstants(line) {
-  return BY_KEY.get(normalizeAnalyteLabel(line)) ?? null;
+export function uncertaintyConstants(line, table = BY_KEY) {
+  return table.get(normalizeAnalyteLabel(line)) ?? null;
 }
 
 /** Every line the workbook gives constants for. */
@@ -70,10 +85,12 @@ export function withUncertainty(c, constants, k = COVERAGE_FACTOR) {
  * @param {number} r1 sample result (mg/L)
  * @param {number} r2 duplicate result (mg/L)
  * @param {string} line emission line label
+ * @param {number} [k] coverage factor
+ * @param {Map} [table] uncertaintyTable() — the lab's edited constants
  * @returns {null | { line, constants, k, sample, duplicate, overlap, mutual, pass, formula }}
  */
-export function duplicateUncertainty(r1, r2, line, k = COVERAGE_FACTOR) {
-  const constants = uncertaintyConstants(line);
+export function duplicateUncertainty(r1, r2, line, k = COVERAGE_FACTOR, table = BY_KEY) {
+  const constants = uncertaintyConstants(line, table);
   const sample = withUncertainty(r1, constants, k);
   const duplicate = withUncertainty(r2, constants, k);
   if (!constants || !sample || !duplicate) return null;
