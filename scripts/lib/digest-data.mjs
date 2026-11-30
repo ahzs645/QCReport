@@ -88,7 +88,8 @@ function answers(over, answer, calMax) {
  * @param {Array<{ run: number, name?: string, id?: string }>} samples run index, the client's
  *   name (column A; the id when absent) and the id (column B; the run's label when absent)
  * @param {{ rlRow?: boolean }} [options] close each sheet's band with the "RL" row (default on)
- * @returns {Array<{ sheet: string, rows: Array<{ name, id, values: Record<string, number|string|null>, answered: Record<string, string> }> }>}
+ * @returns {Array<{ sheet: string, rows: Array<{ name, id, values: Record<string, number|string|null>, answered: Record<string, string> }>, overflow: string[] }>}
+ *   overflow: the ids past the sheet's 44 sample rows, left out
  *   values and answered by line label ("Al 396.152 nm"); answered names the re-run a reading came from
  */
 export function digestDataBand(extract, samples, { rlRow = true } = {}) {
@@ -120,10 +121,13 @@ export function digestDataBand(extract, samples, { rlRow = true } = {}) {
     if (!bySheet.has(sheet)) bySheet.set(sheet, []);
     bySheet.get(sheet).push({ name: sample.name ?? sample.id ?? run.label, id: sample.id ?? run.label, values, answered });
   }
+  // A sheet holds 45 rows (44 samples and the RL row): the rest are named, not dropped unsaid.
+  const room = DIGEST_DATA_BAND.lastRow - DIGEST_DATA_BAND.firstRow + (rlRow ? 0 : 1);
   return DIGEST_DATA_SHEETS.filter((s) => bySheet.has(s.name)).map((s) => {
-    const rows = bySheet.get(s.name).slice(0, DIGEST_DATA_BAND.lastRow - DIGEST_DATA_BAND.firstRow + (rlRow ? 0 : 1));
+    const all = bySheet.get(s.name);
+    const rows = all.slice(0, room);
     if (rlRow) rows.push({ name: "RL", id: "RL", values: Object.fromEntries(analytes.map((a) => [a.rawLabel, "u"])), answered: {} });
-    return { sheet: s.name, rows };
+    return { sheet: s.name, rows, overflow: all.slice(room).map((row) => row.id) };
   });
 }
 

@@ -34,6 +34,7 @@ describe("the digest-data RESULTS workbook", () => {
     };
     const [sheet] = digestDataBand(extract, [{ run: 0, name: "Uplands soil" }]);
     expect(sheet.sheet).toBe("SOLIDS 750X");
+    expect(sheet.overflow).toEqual([]);
     const [row, rl] = sheet.rows;
     expect(row.name).toBe("Uplands soil");
     expect(row.id).toBe("2026NALS02965 A06");

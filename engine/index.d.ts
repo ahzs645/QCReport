@@ -808,7 +808,7 @@ export function digestDataBand(
   extract: EswsExtract,
   samples: Array<{ run: number; name?: string; id?: string }>,
   options?: { rlRow?: boolean },
-): Array<{ sheet: string; rows: DigestDataRow[] }>;
+): Array<{ sheet: string; rows: DigestDataRow[]; /** The ids past the sheet's 44 sample rows, left out. */ overflow: string[] }>;
 export function digestDataEdits(
   band: Array<{ sheet: string; rows: DigestDataRow[] }>,
   lines: string[],
