@@ -218,3 +218,30 @@ describe("the solids QC workbook", () => {
     expect(at("SUMMARY TABLE", "P65")).toBe("Spike < 30% of Sample Matrix");
   });
 });
+
+describe("a batch whose labels name its QC rows", () => {
+  it("follows the labels for the sample, duplicate and spike, and says so", () => {
+    const pulp = { weight: 8.6, volume: 15, dilution: 10 };
+    const extract = {
+      analytes: [],
+      runs: [
+        ...calibration(),
+        ...instrument(),
+        run("2026NALS02653 A01", both(0.001, 0), { weight: 1.5, volume: 15, dilution: 10 }),
+        run("2026NALS02653 A02", both(0.1, 0.1), { weight: 0.15, volume: 15, dilution: 10 }),
+        run("2026NALS02653 A03 (Filtered after digestion)", both(0.2, 0.01), pulp),
+        run("2026NALS02653 A04 MB", both(0.001, 0), pulp),
+        run("2026NALS02653 A05 Pulp 1", both(1, 0.02), pulp),
+        run("2026NALS02653 A06 Pulp 1 dup", both(1.01, 0.021), pulp),
+        run("2026NALS02653 A07 Pulp 1 trip", both(1.02, 0.02), pulp),
+        run("2026NALS02653 A08 Pulp 1 MS", both(1.1, 0.12), pulp),
+        run("CCV 500ppb", both(0.5, 0.5), { solType: 6 }),
+      ],
+    };
+    const [batch] = planQcRun(extract, { analytes, criteria: DEFAULT_QC_CRITERIA }).batches;
+    expect(batch.roleRuns.sample.label).toBe("2026NALS02653 A05 Pulp 1");
+    expect(batch.roleRuns.duplicate.label).toBe("2026NALS02653 A06 Pulp 1 dup");
+    expect(batch.roleRuns.lfmSpike.label).toBe("2026NALS02653 A08 Pulp 1 MS");
+    expect(batch.notes.join(" ")).toMatch(/labels name the duplicate/);
+  });
+});

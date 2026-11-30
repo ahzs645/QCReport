@@ -216,6 +216,21 @@ export function planQcBatches(extract, { solid: solidDefaults } = {}) {
       const material = rows.some((i) => isSolidRun(runs[i])) ? "solid" : "water";
       const roles = { ...instrument, lrb: at(1), digestLfb: at(2), sample: at(3), duplicate: at(4), lfmSpike: at(5), lfmBackground: null };
       const notes = [];
+      // Some batches name their QC rows instead ("A06 Pulp 1 dup", "A08 Pulp 1 MS"): a label that
+      // says duplicate or matrix spike wins over its position, and the sample is the row with the
+      // same name ("A05 Pulp 1").
+      const straightRows = rows.filter((i) => !isDilution(runs[i].label) && !UNBC.test(runs[i].label));
+      const nameOf = (i) => String(runs[i].label).replace(NALS_POSITION, "").replace(DUP, "").replace(/\b(MS|matrix spike|spiked?|trip(licate)?)\b/gi, "").trim().toLowerCase();
+      const namedDup = straightRows.find((i) => DUP.test(runs[i].label));
+      const namedSpike = straightRows.find((i) => /\bMS\b|matrix\s*spike/i.test(runs[i].label));
+      if (namedDup != null && namedDup !== roles.duplicate) {
+        const base = nameOf(namedDup);
+        const sample = straightRows.find((i) => i !== namedDup && nameOf(i) === base && !/\bMS\b|matrix\s*spike|\btrip/i.test(runs[i].label));
+        roles.duplicate = namedDup;
+        if (sample != null) roles.sample = sample;
+        notes.push(`The labels name the duplicate (${runs[namedDup].label}) away from position 04 — the sample, duplicate and spike rows follow the labels; check them.`);
+      }
+      if (namedSpike != null && namedSpike !== roles.lfmSpike) roles.lfmSpike = namedSpike;
       if (material === "solid") {
         roles.lfmBackground = roles.duplicate;
       } else if (roles.sample != null) {
