@@ -30,6 +30,43 @@ export { reportableValue, hardnessAsCaCO3, roundSignificant, roundDecimals, valu
 // Quality-check engine.
 export { runQcCheck, parseQcCriteria, DEFAULT_QC_CRITERIA } from "../scripts/lib/qc-engine.mjs";
 
+// The run's QC planned from its own sequence: batches (water / solid / dilution), their roles,
+// checks, the lab's SUMMARY TABLE with its comments, and the waters' measurement uncertainty.
+export {
+  planQcRun,
+  planQcBatches,
+  scorePlannedBatch,
+  qcSummaryTable,
+  lrbComparison,
+  solidSpikeAmounts,
+  withReportableLimits,
+  parsePosition,
+  isSolidRun,
+  rawReading,
+  QC_TEMPLATES,
+  WORKBOOK_ROLE_LABELS,
+  PLAN_ROLES,
+  CHECK_GROUPS,
+  SUMMARY_COLUMNS,
+  COMMENT_CONDITIONS,
+  DEFAULT_SOLID_SPIKE,
+  SOLID_RPD_LIMIT,
+  QC_SUMMARY_ELEMENTS,
+  REPORTED_METALS,
+  SOLID_REPORTABLE_LIMITS,
+  WATER_REPORTABLE_LIMITS,
+} from "../scripts/lib/qc-plan.mjs";
+export {
+  duplicateUncertainty,
+  expandedUncertainty,
+  standardUncertainty,
+  withUncertainty,
+  uncertaintyConstants,
+  uncertaintyLines,
+  COVERAGE_FACTOR,
+  UNCERTAINTY_SOURCE,
+} from "../scripts/lib/uncertainty.mjs";
+
 // View-model shaper: BatchAnalysis -> the plain props the qcreport/ui components
 // render (single source of truth for the analysis->props shaping).
 export { buildQcViewModel } from "../scripts/lib/qc-viewmodel.mjs";

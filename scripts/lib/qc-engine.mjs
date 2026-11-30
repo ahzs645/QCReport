@@ -48,7 +48,7 @@ export const DEFAULT_QC_CRITERIA = Object.freeze({
 });
 
 /** Resolve the true value for an analyte + QC type, applying element overrides. */
-function trueValueFor(analyteLabel, trueKey, criteria) {
+export function trueValueFor(analyteLabel, trueKey, criteria) {
   for (const ov of criteria.elementOverrides || []) {
     if (ov.trueKey === trueKey && new RegExp(ov.match).test(analyteLabel)) return ov.value;
   }

@@ -396,6 +396,8 @@ function isTimeCovered(brackets) {
  * @param {object} [options.rules]               overrides of DEFAULT_DIAGNOSTIC_RULES
  * @param {string} [options.weighting]           key of WEIGHTINGS
  * @param {Set<number>} [options.excludedStandardRows] standards the analyst dropped
+ * @param {Map<number,number>|Record<number,number>} [options.standardIntensities] a standard's
+ *   intensity to fit with, by run index — the mean of the replicates the analyst kept
  * @param {number} [options.reportingLimit]      reporting limit in solution units
  */
 export function diagnoseAnalyte(extract, analyteKey, options = {}) {
@@ -411,10 +413,17 @@ export function diagnoseAnalyte(extract, analyteKey, options = {}) {
   const analyte = extract.analytes.find((a) => a.key === analyteKey);
   if (!analyte) throw new Error(`Unknown analyte "${analyteKey}"`);
   const excluded = excludedStandardRows instanceof Set ? excludedStandardRows : new Set(excludedStandardRows || []);
+  const intensities = options.standardIntensities ?? null;
 
   const blocks = calibrationBlocks(extract.runs).map((block) => {
     const all = blockStandards(extract.runs, block, analyte, defined);
-    const points = all.map((p) => ({ ...p, included: !excluded.has(p.row) }));
+    // A standard with some of its replicates dropped is fitted at the mean of the ones kept;
+    // the host reads the replicates (one archive part per solution) and passes that mean in.
+    const points = all.map((p) => {
+      const override = intensities ? (intensities instanceof Map ? intensities.get(p.row) : intensities[p.row]) : undefined;
+      const edited = typeof override === "number" && Number.isFinite(override);
+      return { ...p, intensity: edited ? override : p.intensity, measuredIntensity: p.intensity, replicatesEdited: edited, included: !excluded.has(p.row) };
+    });
     const included = points.filter((p) => p.included);
     const fit = fitCurve(included, weighting);
     // Back-calculate each standard through the fit so the analyst can see how well

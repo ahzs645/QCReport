@@ -47,6 +47,8 @@ export interface BatchAnalysis {
   reportMatrix: ReportMatrixRow[];
   qc: QcResult;
   qcCriteria: unknown;
+  /** The run's QC planned batch by batch from its sequence; null for a Concentration .xlsx. */
+  qcPlan: QcPlan | null;
   qcRoleHints: Array<{ id: string; role: string; name: string }>;
   prep: { hasHotBlock: boolean; hasLabels: boolean; entries: unknown[]; warnings: unknown[] };
   reportableAnalytes: string[];
@@ -382,6 +384,10 @@ export interface StandardPoint {
   intensity: number;
   /** False when the analyst has dropped this point from the curve. */
   included: boolean;
+  /** The instrument's mean intensity, before any replicate was dropped. */
+  measuredIntensity?: number;
+  /** True when `intensity` is the mean of the replicates the analyst kept. */
+  replicatesEdited?: boolean;
   /** The concentration this point's intensity implies under the current fit. */
   backCalc: number | null;
   /** backCalc vs the defined concentration, as a percentage. */
@@ -500,6 +506,8 @@ export interface DiagnoseOptions {
   weighting?: WeightingKey;
   /** Standards the analyst has dropped from the curve, by run index. */
   excludedStandardRows?: Set<number> | number[];
+  /** A standard's intensity to fit with, by run index (the mean of the replicates kept). */
+  standardIntensities?: Map<number, number> | Record<number, number>;
   /** Reporting limit in solution units; defaults to the curve's floor. */
   reportingLimit?: number | null;
 }
@@ -598,3 +606,137 @@ export function extractRunInfo(zip: unknown): Promise<unknown>;
  * `extractSolutionDetail`.
  */
 export function extractSpectra(zip: unknown, solutionKey: string): Promise<unknown>;
+
+// ── QC planned from the run's sequence (scripts/lib/qc-plan.mjs) ─────────────────
+
+export type PlanRole =
+  | "ipcBlank" | "ccvCalib" | "ccvBatch" | "lrb" | "digestLfb" | "sample"
+  | "duplicate" | "lfmBackground" | "lfmSpike" | "instLfb" | "interference" | "icv";
+export type QcMaterial = "water" | "solid" | "dilution";
+
+export interface SolidSpike {
+  tubeVolume: number;
+  stock: number;
+  stockHg: number;
+  spikeVolume: number;
+  sampleAmount: number | null;
+}
+
+export interface UncertaintyConstants {
+  line: string;
+  unit: string;
+  s0: number;
+  theta: number;
+  rsdDup: number;
+  rsdLt: number;
+  rsdOther: number;
+  blankMean: number;
+}
+export interface ResultWithUncertainty { c: number; u: number; U: number; lower: number; upper: number }
+export interface DuplicateUncertainty {
+  line: string;
+  constants: UncertaintyConstants;
+  k: number;
+  sample: ResultWithUncertainty;
+  duplicate: ResultWithUncertainty;
+  overlap: boolean;
+  mutual: boolean;
+  pass: boolean;
+  formula: string;
+}
+
+export interface PlannedResult {
+  analyte: string;
+  key: string;
+  reportable: ReportableValue | null;
+  calcValue: number | null;
+  raw: number | string | null;
+  substitutedFrom: string | null;
+  metric: number | null;
+  unit: string | null;
+  status: "PASS" | "FAIL" | "n/a";
+  note: string | null;
+  trueValue?: number;
+  spikeBelowMatrix?: boolean;
+  icMetal?: boolean;
+  matrixVerdict?: string | null;
+  rlVerdict?: string | null;
+  acceptable?: boolean;
+  pair?: [number | null, number | null];
+  rl?: number | string;
+  uncertainty?: DuplicateUncertainty;
+}
+export interface PlannedCheck { key: PlanRole; role: string; rawLabel: string; run: number; kind: string; results: PlannedResult[] }
+
+export interface SummaryColumn { key: string; label: string; group: "instrument" | "digest" }
+export interface SummaryCell { value: number | string | null; verdict: string; note?: string }
+export interface CommentCondition { code: string; legend: string; text: string }
+export interface SummaryRow {
+  element: string;
+  unit: string;
+  line: string;
+  key: string;
+  reported: boolean;
+  cells: Record<string, SummaryCell>;
+  comments: CommentCondition[];
+  comment: string;
+  uncertainty: DuplicateUncertainty | null;
+  failures: string[];
+  unexplained: string[];
+  /** PASS; PASS* (every failure explained by a comment condition); FAIL; n/a. */
+  status: "PASS" | "PASS*" | "FAIL" | "n/a";
+}
+export interface SummaryTable { columns: SummaryColumn[]; rows: SummaryRow[]; conditions: CommentCondition[] }
+
+export interface PlannedBatch {
+  id: string;
+  letter: string;
+  label: string;
+  blockIndex: number;
+  material: QcMaterial;
+  template: "water" | "solid";
+  dilutionOf: "water" | "solid" | null;
+  roles: Record<PlanRole, number | null>;
+  roleRuns: Record<PlanRole, { run: number; label: string } | null>;
+  solid: SolidSpike | null;
+  spikeAmounts: { lfm: number | null; lfmHg: number | null; lfb: number | null; lfbHg: number | null } | null;
+  samples: number[];
+  sampleLabels: string[];
+  notes: string[];
+  checks: PlannedCheck[];
+  summary: { pass: number; fail: number; total: number };
+  table: SummaryTable;
+}
+export interface QcPlan { batches: PlannedBatch[]; templates: Record<"water" | "solid", string> }
+
+export function planQcRun(extract: EswsExtract, options: { analytes: unknown[]; criteria: unknown }): QcPlan;
+export function planQcBatches(extract: EswsExtract): Array<Omit<PlannedBatch, "roleRuns" | "sampleLabels" | "spikeAmounts" | "checks" | "summary" | "table">>;
+export function scorePlannedBatch(batch: unknown, extract: EswsExtract, options: { analytes: unknown[]; criteria: unknown }): { checks: PlannedCheck[]; summary: { pass: number; fail: number; total: number } };
+export function qcSummaryTable(scored: { checks: PlannedCheck[] }, options: { material: QcMaterial; criteria: unknown; analytes: unknown[] }): SummaryTable;
+export function lrbComparison(blank: number, sample: number | null | undefined, rl: unknown, matrixBlank?: unknown, solid?: SolidSpike | null): { acceptable: boolean; matrixOk: boolean; rlOk: boolean; matrixVerdict: string | null; rlVerdict: string | null; note: string };
+export function solidSpikeAmounts(solid: SolidSpike | null): PlannedBatch["spikeAmounts"];
+export function withReportableLimits<T extends { key: string }>(analytes: T[]): T[];
+export function parsePosition(label: string): { id: string; letter: string; position: number } | null;
+export function isSolidRun(run: unknown): boolean;
+export function rawReading(run: unknown, key: string, kind?: "adjusted" | "unadjusted"): number | string | null;
+export const QC_TEMPLATES: Record<"water" | "solid", string>;
+export const WORKBOOK_ROLE_LABELS: Record<"water" | "solid", Record<PlanRole, string>>;
+export const PLAN_ROLES: readonly PlanRole[];
+export const CHECK_GROUPS: { instrument: readonly PlanRole[]; digest: readonly PlanRole[] };
+export const SUMMARY_COLUMNS: readonly SummaryColumn[];
+export const COMMENT_CONDITIONS: readonly CommentCondition[];
+export const DEFAULT_SOLID_SPIKE: SolidSpike;
+export const SOLID_RPD_LIMIT: number;
+export const QC_SUMMARY_ELEMENTS: ReadonlyArray<readonly [string, string, string]>;
+export const REPORTED_METALS: { water: readonly string[]; solid: readonly string[] };
+export const SOLID_REPORTABLE_LIMITS: ReadonlyArray<readonly [string, number | string, string]>;
+export const WATER_REPORTABLE_LIMITS: ReadonlyArray<readonly [string, number | string, string]>;
+
+export function duplicateUncertainty(r1: number, r2: number, line: string, k?: number): DuplicateUncertainty | null;
+export function expandedUncertainty(c: number, constants: UncertaintyConstants | null, k?: number): number | null;
+export function standardUncertainty(c: number, constants: UncertaintyConstants | null): number | null;
+export function withUncertainty(c: number, constants: UncertaintyConstants | null, k?: number): ResultWithUncertainty | null;
+export function uncertaintyConstants(line: string): UncertaintyConstants | null;
+export function uncertaintyLines(): UncertaintyConstants[];
+export const COVERAGE_FACTOR: number;
+export const UNCERTAINTY_SOURCE: string;

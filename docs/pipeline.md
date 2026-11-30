@@ -222,3 +222,27 @@ scripts/lib/
   string in `INSTRUCTIONS!A3` is surfaced in the spec and CLI output).
 - `out/` and any real lab/client data are git-ignored; only the blank template
   (no client data) and code are committed.
+
+## QC planned from the run's sequence (`scripts/lib/qc-plan.mjs`)
+
+A `.esws` run holds several batches, each after its own calibration. `planQcRun` reads which is
+which from the sequence itself — the weight and volume the analyst typed:
+
+| Batch | How it is recognised | Template | Roles |
+|---|---|---|---|
+| Water | NALS positions run straight, Weight = Volume = 1 | `NALS_WTRICPOES_QC_XL_20250725_Rev1` | 01 LRB, 02 digest LFB, 03 sample, 04 duplicate, "03 - Dil. 10X" LFM background, 05 spike |
+| Solid | the same positions digested by mass (Volume ≠ Weight) | `NALS_SOLIDICPOES_QC_XL_20250725_Rev1` | as water, but the background is the duplicate, rows 03–05 are read as mg/kg against the solids RL, and the spike's true value comes from the tube volume, spike volume, stock and the spike's mass (CODES B61) |
+| Dilution | a block of "… - Dil. NX" re-runs with the UNBC water trio | water template | UNBC water = sample, "… duplicate" = duplicate and LFM background, "… spiked …" = spike; the digest LRB and LFB stay empty |
+
+The IPC blank and CCVs come from the batch's own block; the instrument LFB is the one run beside
+the interference check; the ICV the nearest. An over-range sample/duplicate reading is answered by
+the least-diluted re-run of that sample that reads in range, as the analyst pastes it. Checked
+against the lab's own solid QC workbook for the Oct 9 2026 run: every role, every verdict and the
+comment of every reported metal agree (mercury's CCV recovery differs on purpose — the workbook
+divides µg/L by the mg/L true value).
+
+`qcSummaryTable` gives the SUMMARY TABLE: each check's value and PASS/FAIL, "IC Metal" where the
+interferent itself reads over range in the IC solution, and the comments from the workbook's
+"Possible Comment Conditions" (a–f), plus — for waters — a failed duplicate whose results agree
+within their expanded measurement uncertainty (`scripts/lib/uncertainty.mjs`,
+U(c) = 2·√(s0² + (θ·c)²), constants from `NALS_ICPOESLiquids_MeasurementUncertainty_XL_20261015_Rev1`).

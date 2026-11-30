@@ -18,6 +18,7 @@ import { normalizeSampleId } from "./raw-parsers/normalize.mjs";
 import { ingestQcBatch, parseQcBatch } from "./qc-batch.mjs";
 import { ingestIcpoes } from "./ingest.mjs";
 import { DEFAULT_QC_CRITERIA, parseQcCriteria, runQcCheck } from "./qc-engine.mjs";
+import { planQcRun } from "./qc-plan.mjs";
 import { computeReportMatrix, detectClientSamples, reportableAnalyteKeys } from "./report-compute.mjs";
 
 /** Classify a loaded workbook by its sheets. */
@@ -184,6 +185,9 @@ export async function analyzeBatch({ drops = [], rawEsws = null, loadDefaultResu
   const qcModel = parseQcBatch(qcWb);
   const qcCriteria = parseQcCriteria(qcWb) || DEFAULT_QC_CRITERIA;
   const qc = runQcCheck(qcModel, unadj, qcCriteria);
+  // The run's own QC, batch by batch, from its sequence (.esws only: the Concentration export
+  // carries no weights, volumes or solution types to tell a water batch from a soil digest).
+  const qcPlan = rawEsws ? planQcRun(rawEsws.extract, { analytes: qcModel.analytes, criteria: qcCriteria }) : null;
 
   // QC/prep roles the HotBlock sheet records independently of the QC workbook
   // (Method Blank / DUP / SPIKED / ICV) — a cross-reference for the SAMPLE,
@@ -214,6 +218,7 @@ export async function analyzeBatch({ drops = [], rawEsws = null, loadDefaultResu
     reportMatrix,
     qc,
     qcCriteria,
+    qcPlan,
     qcRoleHints,
     prep: {
       hasHotBlock: Boolean(hotblock),
