@@ -101,6 +101,16 @@ export function ingestInstrument(parsed, opts) {
         overRangeResolutions.push({ sheet: sheetName, sample: id, analyte: key, factor: dil.factor, value: num });
         return num;
       }
+      // Every rerun still over range: the lab pastes the most diluted one (keeping its "o"),
+      // the reading nearest the truth, and the cell still wants a further dilution.
+      const reruns = dilutionsBySampleId.get(id) || [];
+      const stillOver = reruns.filter((dil) => isOverRangeValue(dil.values[key]));
+      if (stillOver.length && stillOver.length === reruns.filter((dil) => dil.values[key] !== undefined).length) {
+        const most = stillOver[stillOver.length - 1];
+        overRangeFlagged += 1;
+        warnings.push({ kind: "over_range_needs_review", sheet: sheetName, sample: id, analyte: key, value: most.values[key], note: `still over range at ${most.factor}x` });
+        return most.values[key];
+      }
     }
     overRangeFlagged += 1;
     warnings.push({ kind: "over_range_needs_review", sheet: sheetName, sample: id, analyte: key, value });

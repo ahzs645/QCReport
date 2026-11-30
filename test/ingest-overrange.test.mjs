@@ -118,4 +118,11 @@ describe("over-range values in the RESULTS ingest", () => {
     const result = run(parsed({ "ca 317.933 nm": "120.5 o" }, [{ factor: 10, values: { "ca 317.933 nm": "118.2" } }]));
     expect(result.overRangeResolved).toBe(1);
   });
+
+  it("pastes the most diluted rerun when every rerun is still over range, as the lab does", () => {
+    const result = run(parsed({ "ca 317.933 nm": "32.8181 o" }, [{ factor: 10, values: { "ca 317.933 nm": "33.2621 o" } }]));
+    expect(cellFor(result, "P")).toBe("33.2621 o");
+    expect(result.overRangeFlagged).toBe(1);
+    expect(result.warnings[0].note).toBe("still over range at 10x");
+  });
 });
