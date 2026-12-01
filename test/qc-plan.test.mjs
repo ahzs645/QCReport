@@ -321,3 +321,69 @@ describe("a pulp-ash batch", () => {
     expect(vanadium.unexplained).toEqual([]);
   });
 });
+
+describe("a copy of a batch on another template", () => {
+  it("scores a water batch again as a soil digest, right after it", () => {
+    const extract = {
+      analytes: [],
+      runs: [
+        ...calibration(),
+        ...instrument(),
+        run("2026NALS09999 A01", both(0.001, 0)),
+        run("2026NALS09999 A02", both(0.1, 0.1), { dilution: 10 }),
+        run("2026NALS09999 A03", both(1, 0.02)),
+        run("2026NALS09999 A04", both(1.01, 0.021)),
+        run("2026NALS09999 A05", both(1.1, 0.12), { dilution: 10 }),
+        run("CCV 500ppb", both(0.5, 0.5), { solType: 6 }),
+      ],
+    };
+    const [water] = planQcRun(extract, { analytes, criteria: DEFAULT_QC_CRITERIA }).batches;
+    const { batches } = planQcRun(extract, { analytes, criteria: DEFAULT_QC_CRITERIA, copies: [{ from: water.id, id: "copy-1", material: "solid" }] });
+    expect(batches.map((b) => b.id)).toEqual([water.id, "copy-1"]);
+    const copy = batches[1];
+    expect(copy.material).toBe("solid");
+    expect(copy.template).toBe("solid");
+    expect(copy.copyOf).toBe(water.id);
+    expect(copy.roleRuns.lfmBackground.label).toBe("2026NALS09999 A04");
+    expect(copy.solid).not.toBeNull();
+    expect(copy.table.rows.length).toBe(water.table.rows.length);
+    // The copy takes its own row choices.
+    const again = planQcRun(extract, { analytes, criteria: DEFAULT_QC_CRITERIA, copies: [{ from: water.id, id: "copy-1", material: "solid" }], roles: { "copy-1": { lfmBackground: null } } });
+    expect(again.batches[1].roleRuns.lfmBackground).toBeNull();
+    expect(again.batches[0].roleRuns.lfmBackground).not.toBeNull();
+  });
+});
+
+describe("solutions added from another worksheet", () => {
+  it("are offered for a row but planned into no batch and open no calibration block", async () => {
+    const { addRuns } = await import("../scripts/lib/run-merge.mjs");
+    const { qcRoleCandidates } = await import("../scripts/lib/qc-plan.mjs");
+    const { calibrationBlocks } = await import("../scripts/lib/qc-diagnostics.mjs");
+    const base = {
+      analytes: [{ key: AL }, { key: V }],
+      runs: [
+        ...calibration(),
+        ...instrument(),
+        run("2026NALS09999 A01", both(0.001, 0)),
+        run("2026NALS09999 A02", both(0.1, 0.1), { dilution: 10 }),
+        run("2026NALS09999 A03", both(1, 0.02)),
+        run("2026NALS09999 A04", both(1.01, 0.021)),
+        run("2026NALS09999 A05", both(1.1, 0.12), { dilution: 10 }),
+      ],
+    };
+    const other = { analytes: [{ key: AL }, { key: V }, { key: "zz 1.000 nm", rawLabel: "Zz 1.000 nm" }], runs: [...calibration(), run("2026NALS09999 A02", both(0.098, 0.099), { dilution: 10 })] };
+    const merged = addRuns(base, other, [other.runs.length - 1, 0], { source: "Oct_27.esws" });
+    expect(merged.runs).toHaveLength(base.runs.length + 2);
+    const added = merged.runs.slice(base.runs.length);
+    expect(added.every((r) => r.imported && r.source === "Oct_27.esws")).toBe(true);
+    expect(merged.added[0].missingLines).toEqual(["Zz 1.000 nm"]);
+    expect(calibrationBlocks(merged.runs)).toHaveLength(calibrationBlocks(base.runs).length);
+    const plain = planQcRun(base, { analytes, criteria: DEFAULT_QC_CRITERIA }).batches;
+    const withAdded = planQcRun(merged, { analytes, criteria: DEFAULT_QC_CRITERIA }).batches;
+    expect(withAdded.map((b) => b.roleRuns.digestLfb?.run)).toEqual(plain.map((b) => b.roleRuns.digestLfb?.run));
+    expect(qcRoleCandidates(merged, "digestLfb")).toContain(merged.runs.length - 1);
+    const chosen = planQcRun(merged, { analytes, criteria: DEFAULT_QC_CRITERIA, roles: { [plain[0].id]: { digestLfb: merged.runs.length - 1 } } }).batches[0];
+    expect(chosen.band.digestLfb.label).toBe("2026NALS09999 A02");
+    expect(chosen.roleRuns.digestLfb.run).toBe(merged.runs.length - 1);
+  });
+});

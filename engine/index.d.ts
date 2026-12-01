@@ -362,6 +362,8 @@ export interface DiagnosticRules {
   dilutionRescue: boolean;
   /** A reading below the lowest check level that passed is flagged as un-certified. */
   tierFloorFromChecks: boolean;
+  /** Over range is above the method's Maximum Concentration (ICP Expert's limit), not the top standard. */
+  rangeFromMethod: boolean;
 }
 export const DEFAULT_DIAGNOSTIC_RULES: Readonly<DiagnosticRules>;
 /** One-line explanation per rule, for the UI that toggles them. */
@@ -392,13 +394,48 @@ export interface StandardPoint {
   backCalc: number | null;
   /** backCalc vs the defined concentration, as a percentage. */
   residualPct: number | null;
+  /** The point reads back further off than the line's calibration error allows. */
+  calErrorFail?: boolean;
+  /** Taken off the curve in ICP Expert (every replicate unticked): kept at its replicates' mean. */
+  instrumentExcluded?: boolean;
 }
 
+/** The curve types ICP Expert offers on a line. */
+export type FitType = "linear" | "rational" | "quadratic";
+/** A line's Calibration Fit row: the curve, and its weighted / through-blank switches. */
+export interface FitOptions {
+  type?: FitType | string;
+  weighted?: boolean;
+  throughBlank?: boolean;
+}
 export interface CurveFit {
+  type: FitType;
+  weighted: boolean;
+  throughBlank: boolean;
+  /** I = a + b·c (+ c₂·c²), or (a + b·c) / (1 + k·c) for a rational curve. */
+  coefficients: { a: number; b: number; c: number };
   slope: number;
   intercept: number;
   r2: number;
   n: number;
+}
+export const FIT_TYPES: readonly FitType[];
+export function curveIntensity(fit: CurveFit | null, conc: number): number | null;
+export function concFromIntensity(fit: CurveFit | null, intensity: number): number | null;
+/** ICP Expert's packed CalibrationFitType. */
+export function readCalibrationSettings(zip: unknown): Promise<CalibrationSettings>;
+export const CALIBRATION_FITS: Readonly<Record<number, FitType>>;
+export function decodeCalibrationFit(code: unknown): (Required<FitOptions> & { code: number }) | null;
+/** The worksheet's calibration settings (ICP Expert's Concentrations panel). */
+export interface CalibrationSettings {
+  correlationLimit: number | null;
+  includeBlank: boolean | null;
+  standardAdditions: boolean | null;
+  reagentBlank: boolean | null;
+  reslope: boolean | null;
+  multical: boolean | null;
+  recalibrationRate: number | null;
+  reslopeRate: number | null;
 }
 
 /** A periodic drift check (a CCV or low-level check) evaluated for one analyte. */
@@ -421,9 +458,16 @@ export interface QcCheckPoint {
 export interface DiagnosedBlock extends CalibrationBlock {
   standards: StandardPoint[];
   fit: CurveFit | null;
-  /** Lowest / highest retained standard — the curve's working range. */
+  /** Lowest retained standard; the top of the working range (the method's Maximum Concentration, or the top standard). */
   floor: number | null;
   ceiling: number | null;
+  topStandard?: number | null;
+  /** The curve's correlation coefficient against the worksheet's limit. */
+  correlation?: number | null;
+  correlationLimit?: number | null;
+  correlationFail?: boolean;
+  /** Standards (run indices) past the line's calibration error. */
+  calErrorFails?: number[];
   qc: QcCheckPoint[];
 }
 
@@ -487,8 +531,20 @@ export interface DiagnosisSummary {
 }
 
 export interface AnalyteDiagnosis {
-  analyte: { key: string; rawLabel: string; element: string; wavelength: number; calMax: number | null };
+  analyte: {
+    key: string;
+    rawLabel: string;
+    element: string;
+    wavelength: number;
+    calMax: number | null;
+    calMin?: number | null;
+    calError?: number | null;
+    /** The line's own fit, as the method set it. */
+    fit?: (Required<FitOptions> & { code: number }) | null;
+  };
   weighting: WeightingKey;
+  /** The fit used: the line's own with the analyst's changes. */
+  fit?: FitOptions;
   rules: DiagnosticRules;
   blocks: DiagnosedBlock[];
   samples: DiagnosedSample[];
@@ -504,8 +560,12 @@ export interface DiagnoseOptions {
   defaultWindow?: { lower: number; upper: number };
   rules?: Partial<DiagnosticRules>;
   weighting?: WeightingKey;
+  /** The curve, over the line's own Calibration Fit row. */
+  fit?: FitOptions;
   /** Standards the analyst has dropped from the curve, by run index. */
   excludedStandardRows?: Set<number> | number[];
+  /** Standards ICP Expert had off the curve that the analyst puts back, by run index. */
+  restoredStandardRows?: number[];
   /** A standard's intensity to fit with, by run index (the mean of the replicates kept). */
   standardIntensities?: Map<number, number> | Record<number, number>;
   /** Reporting limit in solution units; defaults to the curve's floor. */
@@ -514,8 +574,20 @@ export interface DiagnoseOptions {
 
 /** The extractEsws() output these functions read. */
 export interface EswsExtract {
-  analytes: Array<{ key: string; rawLabel: string; element: string; wavelength: number; calMax?: number | null }>;
+  analytes: Array<{
+    key: string;
+    rawLabel: string;
+    element: string;
+    wavelength: number;
+    calMax?: number | null;
+    calMin?: number | null;
+    calError?: number | null;
+    rangeUserSet?: boolean | null;
+    reslopeError?: number | null;
+    fit?: (Required<FitOptions> & { code: number }) | null;
+  }>;
   runs: Array<Record<string, unknown>>;
+  calibration?: CalibrationSettings;
 }
 
 export function isQcCheckRow(run: Record<string, unknown>): boolean;
@@ -710,6 +782,8 @@ export interface PlannedBatch {
   notes: string[];
   /** The rows the analyst chose the solution for (planQcRun's `roles`). */
   chosenRoles?: PlanRole[];
+  /** The batch this one copies on another template (planQcRun's `copies`). */
+  copyOf?: string;
   checks: PlannedCheck[];
   summary: { pass: number; fail: number; total: number };
   table: SummaryTable;
@@ -745,6 +819,8 @@ export interface QcPlanOptions {
   solid?: { spike?: Partial<SolidSpike>; rpdLimit?: number } | null;
   /** The analyst's choice of solution for a batch's rows: a run index, or null to leave it empty, by batch id. */
   roles?: Record<string, Partial<Record<PlanRole, number | null>>> | null;
+  /** Copies of a batch scored on another template (water ↔ soil digest), placed after the batch. */
+  copies?: Array<{ from: string; id: string; material: "water" | "solid" }> | null;
 }
 /** The run indices that could fill a QC row: that kind of instrument check, or any solution with readings. */
 export function qcRoleCandidates(extract: EswsExtract, role: PlanRole): number[];
@@ -814,4 +890,13 @@ export function digestDataEdits(
   lines: string[],
   header?: { analyst?: string; date?: Date | null; clientName?: string; supervisor?: string; company?: string; referenceFile?: string; sampleCount?: string | number },
 ): Record<string, Array<{ ref: string; value: unknown }>>;
+
+// ── Solutions from a second worksheet ──
+/** The other worksheet's chosen solutions appended to the run, marked `imported` with their `source`. */
+export function addRuns<T extends EswsExtract>(
+  base: T,
+  extra: EswsExtract,
+  indices: number[],
+  options: { source: string },
+): T & { added: Array<{ source: string; count: number; missingLines: string[] }> };
 

@@ -203,13 +203,27 @@ function instrumentRoles(runs, block, indices) {
  * @returns {Array<{ id, letter, label, blockIndex, material, template, dilutionOf, roles, solid, samples, notes }>}
  *   roles: { [role]: run index | null }
  */
+/** A soil batch's spike set-up, from its spike and digest-LFB rows (the template's defaults where they say nothing). */
+function solidSetup(runs, roles, spikeDefaults) {
+  const spikeRun = roles.lfmSpike != null ? runs[roles.lfmSpike] : null;
+  const lfbRun = roles.digestLfb != null ? runs[roles.digestLfb] : null;
+  return {
+    ...spikeDefaults,
+    tubeVolume: spikeRun?.volume > 0 ? spikeRun.volume : spikeDefaults.tubeVolume,
+    sampleAmount: spikeRun?.weight > 0 ? spikeRun.weight : null,
+    // The digest LFB is entered with the spike volume as its "weight" (0.15 mL into 15 mL).
+    spikeVolume: lfbRun && lfbRun.weight > 0 && lfbRun.weight < 1 ? lfbRun.weight : spikeDefaults.spikeVolume,
+  };
+}
+
 export function planQcBatches(extract, { solid: solidDefaults } = {}) {
   const runs = extract.runs;
   const spikeDefaults = { ...DEFAULT_SOLID_SPIKE, ...(solidDefaults?.spike || {}) };
   const batches = [];
   for (const block of calibrationBlocks(runs)) {
     const indices = [];
-    for (let i = block.start; i < block.end; i += 1) indices.push(i);
+    // Runs added from another worksheet are offered for a row, never planned into a batch.
+    for (let i = block.start; i < block.end; i += 1) if (!runs[i].imported) indices.push(i);
     const instrument = instrumentRoles(runs, block, indices);
     const nals = indices.filter((i) => hasData(runs[i]) && isNals(runs[i]));
     const unbc = indices.filter((i) => hasData(runs[i]) && isUnbc(runs[i]));
@@ -292,18 +306,7 @@ export function planQcBatches(extract, { solid: solidDefaults } = {}) {
           notes.push("No dilution of the sample at the spike's dilution — the undiluted sample stands in as the LFM background.");
         }
       }
-      let solid = null;
-      if (material === "solid") {
-        const spikeRun = roles.lfmSpike != null ? runs[roles.lfmSpike] : null;
-        const lfbRun = roles.digestLfb != null ? runs[roles.digestLfb] : null;
-        solid = {
-          ...spikeDefaults,
-          tubeVolume: spikeRun?.volume > 0 ? spikeRun.volume : spikeDefaults.tubeVolume,
-          sampleAmount: spikeRun?.weight > 0 ? spikeRun.weight : null,
-          // The digest LFB is entered with the spike volume as its "weight" (0.15 mL into 15 mL).
-          spikeVolume: lfbRun && lfbRun.weight > 0 && lfbRun.weight < 1 ? lfbRun.weight : spikeDefaults.spikeVolume,
-        };
-      }
+      const solid = material === "solid" ? solidSetup(runs, roles, spikeDefaults) : null;
       const ids = new Set(rows.map((i) => parsePosition(runs[i].label).id));
       const samples = rows.filter((i) => parsePosition(runs[i].label).position > 5);
       for (const role of ["lrb", "digestLfb", "sample", "duplicate", "lfmSpike"]) {
@@ -840,7 +843,7 @@ export function qcSummaryTable(scored, { material, template = null, sampleLabel 
 const ROLE_NAME = WORKBOOK_ROLE_LABELS.water;
 
 /** A planned batch with the analyst's choices of solution in place of the plan's. */
-function withRoleChoices(batch, chosen, runs) {
+function withRoleChoices(batch, chosen, runs, spikeDefaults = DEFAULT_SOLID_SPIKE) {
   const roles = { ...batch.roles };
   const notes = [...batch.notes];
   const changed = [];
@@ -852,7 +855,32 @@ function withRoleChoices(batch, chosen, runs) {
     changed.push(role);
     notes.push(`${ROLE_NAME[role] ?? role}: ${index === null ? "left empty" : runs[index].label} — the analyst's choice.`);
   }
-  return { ...batch, roles, notes, chosenRoles: changed };
+  const solid = batch.material === "solid" ? solidSetup(runs, roles, { ...spikeDefaults, ...(batch.solid ?? {}) }) : batch.solid;
+  return { ...batch, roles, notes, solid, chosenRoles: changed };
+}
+
+/**
+ * A copy of a planned batch on another template — a soil batch read as water, or a water batch
+ * as a soil digest — scored as its own batch. A soil copy takes its duplicate as the LFM
+ * background and its spike set-up from its rows, as the solids template does.
+ */
+function copyBatch(source, { id, material }, runs, spikeDefaults) {
+  const template = material === "solid" ? (source.template === "canfor" ? "canfor" : "solid") : "water";
+  const roles = { ...source.roles };
+  if (material === "solid") roles.lfmBackground = roles.duplicate;
+  const kind = material === "solid" ? "soil digest" : "water";
+  return {
+    ...source,
+    id,
+    copyOf: source.id,
+    label: `${source.label} · as ${kind}`,
+    material,
+    template,
+    dilutionOf: null,
+    roles,
+    solid: material === "solid" ? solidSetup(runs, roles, spikeDefaults) : null,
+    notes: [...source.notes, `A copy of ${source.label}, scored as ${kind} on the ${template} template.`],
+  };
 }
 
 /**
@@ -883,13 +911,25 @@ export function qcRoleCandidates(extract, role) {
  * @param {{ spike?: object, rpdLimit?: number }} [options.solid] the lab's edit of the solids set-up
  * @param {Record<string, Record<string, number|null>>} [options.roles] the analyst's choice of
  *   solution (a run index, or null to leave the row empty) for a batch's rows, by batch id
+ * @param {Array<{ from: string, id: string, material: "water"|"solid" }>} [options.copies] copies
+ *   of a batch to score on another template (ids of the analyst's choosing)
  * @returns {{ batches: Array<batch & { checks, summary, table }> }}
  */
-export function planQcRun(extract, { analytes, criteria, uncertainty = null, solid = null, roles = null }) {
-  const batches = planQcBatches(extract, { solid }).map((planned) => {
+export function planQcRun(extract, { analytes, criteria, uncertainty = null, solid = null, roles = null, copies = null }) {
+  const spikeDefaults = { ...DEFAULT_SOLID_SPIKE, ...(solid?.spike || {}) };
+  const planned = planQcBatches(extract, { solid });
+  // The analyst's copies of a batch on another template, each after the batch it copies.
+  for (const copy of copies ?? []) {
+    const at = planned.findIndex((entry) => entry.id === copy.from);
+    if (at < 0 || planned.some((entry) => entry.id === copy.id) || !["water", "solid"].includes(copy.material)) continue;
+    let end = at + 1;
+    while (end < planned.length && planned[end].copyOf === copy.from) end += 1;
+    planned.splice(end, 0, copyBatch(planned[at], copy, extract.runs, spikeDefaults));
+  }
+  const batches = planned.map((plannedBatch) => {
     // The analyst's own choice of solution for a row (by batch id) goes over the plan's.
-    const chosen = roles?.[planned.id] ?? null;
-    const batch = chosen ? withRoleChoices(planned, chosen, extract.runs) : planned;
+    const chosen = roles?.[plannedBatch.id] ?? null;
+    const batch = chosen ? withRoleChoices(plannedBatch, chosen, extract.runs, spikeDefaults) : plannedBatch;
     const scored = scorePlannedBatch(batch, extract, { analytes, criteria, uncertainty, solid });
     const table = qcSummaryTable(scored, {
       material: batch.material,

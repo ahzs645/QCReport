@@ -19,7 +19,16 @@ export { loadWorkbook, buildSpec, getClientSamples, getSamples, findHeaderFields
 
 // Raw instrument parsers.
 export { parseIcpoesConcWorkbook, isIcpoesConcWorkbook } from "../scripts/lib/raw-parsers/icpoes-conc.mjs";
-export { extractEsws, buildContract, isEswsZip, exportFlag, markQcFailures } from "../scripts/lib/raw-parsers/icpoes-esws.mjs";
+export {
+  extractEsws,
+  buildContract,
+  isEswsZip,
+  exportFlag,
+  markQcFailures,
+  decodeCalibrationFit,
+  readCalibrationSettings,
+  CALIBRATION_FITS,
+} from "../scripts/lib/raw-parsers/icpoes-esws.mjs";
 export { parseIcWorkbook, isIcWorkbook } from "../scripts/lib/raw-parsers/ic-cdet.mjs";
 export { parseHotBlock, parseLabels, buildIdentityIndex, isHotBlockWorkbook, isLabelsWorkbook } from "../scripts/lib/raw-parsers/sample-prep.mjs";
 
@@ -131,6 +140,9 @@ export {
   diagnoseAnalyte,
   screenRun,
   whatIfSubsets,
+  FIT_TYPES,
+  curveIntensity,
+  concFromIntensity,
 } from "../scripts/lib/qc-diagnostics.mjs";
 
 // The digest-data RESULTS workbook (NALS_LIQUID_SOLID_DIGESTDATA REV12): liquids and digested
@@ -143,3 +155,6 @@ export {
   digestDataBand,
   digestDataEdits,
 } from "../scripts/lib/digest-data.mjs";
+
+// Solutions from a second worksheet, added to a run (offered for QC rows, read as reported).
+export { addRuns } from "../scripts/lib/run-merge.mjs";

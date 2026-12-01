@@ -293,3 +293,65 @@ describe("DEFAULT_DIAGNOSTIC_RULES", () => {
     expect(Object.isFrozen(DEFAULT_DIAGNOSTIC_RULES)).toBe(true);
   });
 });
+
+describe("the line's calibration fit, as ICP Expert sets it", () => {
+  // A curved response: I = (a + b·c) / (1 + k·c), the rational form.
+  const curved = (conc) => (5 + 1000 * conc) / (1 + 0.3 * conc);
+  const curvedStd = (label, conc) => ({ ...std(label, conc), measurements: { [ANALYTE.key]: { adjusted: conc, unadjusted: conc, intensity: curved(conc), over: false } } });
+  const runs = () => [curvedStd("Blank", 0), curvedStd("Std 1", 0.05), curvedStd("Std 2", 0.2), curvedStd("Std 3", 0.5), curvedStd("Std 4", 1), sample("S1", 0.7)];
+
+  it("fits a rational curve exactly where a straight line cannot, and reads it back", async () => {
+    const { concFromIntensity, curveIntensity } = await import("../scripts/lib/qc-diagnostics.mjs");
+    const rational = diagnoseAnalyte(extractOf(runs()), ANALYTE.key, { ...opts, fit: { type: "rational", weighted: true, throughBlank: false } });
+    const fit = rational.blocks[0].fit;
+    expect(fit.type).toBe("rational");
+    expect(fit.r2).toBeCloseTo(1, 10);
+    expect(concFromIntensity(fit, curved(0.7))).toBeCloseTo(0.7, 8);
+    expect(curveIntensity(fit, 0.5)).toBeCloseTo(curved(0.5), 6);
+    const linear = diagnoseAnalyte(extractOf(runs()), ANALYTE.key, { ...opts, fit: { type: "linear" } });
+    expect(linear.blocks[0].fit.r2).toBeLessThan(fit.r2);
+    expect(linear.fit.type).toBe("linear");
+  });
+
+  it("takes the line's own fit, flags a standard past its calibration error and a curve under the correlation limit", () => {
+    const analyte = { ...ANALYTE, fit: { type: "quadratic", weighted: true, throughBlank: true }, calError: 0.5 };
+    const extract = { analytes: [analyte], runs: runs(), calibration: { correlationLimit: 0.99999999 } };
+    const d = diagnoseAnalyte(extract, ANALYTE.key, opts);
+    expect(d.blocks[0].fit.type).toBe("quadratic");
+    expect(d.analyte.fit.type).toBe("quadratic");
+    expect(d.blocks[0].calErrorFails.length).toBeGreaterThan(0);
+    expect(d.blocks[0].correlationLimit).toBe(0.99999999);
+    expect(typeof d.blocks[0].correlationFail).toBe("boolean");
+  });
+
+  it("puts the top of the working range at the method's Maximum Concentration, or the top standard when asked", () => {
+    const analyte = { ...ANALYTE, calMax: 1.1 };
+    // The instrument flags over range against the same 1.1, so 1.05 carries no "o".
+    const s1 = sample("S1", 1.05);
+    s1.measurements[ANALYTE.key].over = false;
+    const extract = { analytes: [analyte], runs: [...calibration(), s1] };
+    const method = diagnoseAnalyte(extract, ANALYTE.key, opts);
+    expect(method.blocks[0].ceiling).toBe(1.1);
+    expect(find(method, "S1").runs[0].status).not.toBe("over-range");
+    const top = diagnoseAnalyte(extract, ANALYTE.key, { ...opts, rules: { rangeFromMethod: false } });
+    expect(top.blocks[0].ceiling).toBe(1);
+    expect(find(top, "S1").runs[0].status).toBe("over-range");
+  });
+});
+
+describe("a standard taken off the curve in ICP Expert", () => {
+  it("is drawn, excluded, until the analyst puts it back", () => {
+    const off = std("Std 4", 1);
+    off.measurements[ANALYTE.key] = { adjusted: 1, unadjusted: 1, intensity: null, over: false, instrumentExcluded: true, excludedIntensity: 600 };
+    const extract = extractOf([...calibration().slice(0, 4), off, sample("S1", 0.3)]);
+    const d = diagnoseAnalyte(extract, ANALYTE.key, opts);
+    const point = d.blocks[0].standards.find((p) => p.label === "Std 4");
+    expect(point.instrumentExcluded).toBe(true);
+    expect(point.included).toBe(false);
+    expect(point.intensity).toBe(600);
+    expect(d.blocks[0].fit.n).toBe(4);
+    const back = diagnoseAnalyte(extract, ANALYTE.key, { ...opts, restoredStandardRows: [point.row] });
+    expect(back.blocks[0].standards.find((p) => p.label === "Std 4").included).toBe(true);
+    expect(back.blocks[0].fit.n).toBe(5);
+  });
+});

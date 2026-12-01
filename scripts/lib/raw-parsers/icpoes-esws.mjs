@@ -57,6 +57,49 @@ export async function readPart(zip, name) {
 }
 
 /**
+ * ICP Expert's packed CalibrationFitType: the fit in the high word, its switches in the low.
+ * Read off runs whose Calibration Fit table was seen in ICP Expert: 0x10003 is "Linear" with
+ * Weighted Fit and Through Blank ticked. 0x20003 (sodium, potassium, silicon, tellurium on the
+ * NALS method) is the other curved fit the method uses — a rational curve follows its standards
+ * best. The two low bits are taken as weighted (1) and through blank (2), both ticked on every
+ * line seen so far.
+ */
+export const CALIBRATION_FITS = Object.freeze({ 1: "linear", 2: "rational", 3: "quadratic" });
+
+export function decodeCalibrationFit(code) {
+  if (typeof code !== "number" || !Number.isFinite(code) || code <= 0) return null;
+  const type = Math.floor(code / 65536);
+  const flags = code % 65536;
+  return { code, type: CALIBRATION_FITS[type] ?? `type ${type}`, weighted: Boolean(flags & 1), throughBlank: Boolean(flags & 2) };
+}
+
+/**
+ * The worksheet's calibration settings (ICP Expert's Concentrations panel): the correlation
+ * coefficient limit, whether the blank is in the calibration, standard additions, reagent blank,
+ * reslope and MultiCal, and how often the method recalibrates and reslopes.
+ */
+export async function readCalibrationSettings(zip) {
+  const record = await readPart(zip, "Method/WorksheetRecord");
+  const worksheet = await readPart(zip, "WorksheetICP");
+  const rate = await readPart(zip, "Method/RecalibrationRate");
+  const find = (graph, cls) => (graph ? [...graph.objects.values()].find((o) => endsWith(o, cls)) : undefined);
+  const r = find(record, "WorksheetRecordDataType");
+  const w = find(worksheet, "WorksheetICPDataType");
+  const q = find(rate, "RecalRateParamaterDataType");
+  const pick = (o, name) => (o ? member(o, name) ?? member(o, `<${name}>k__BackingField`) ?? null : null);
+  return {
+    correlationLimit: pick(r, "CorrelationCoefficientLimit"),
+    includeBlank: pick(w, "IncludeBlankInCalibration"),
+    standardAdditions: pick(r, "StandardAdditionsActive"),
+    reagentBlank: pick(r, "ReagentBlankActive"),
+    reslope: pick(r, "ReslopeEnabled"),
+    multical: pick(r, "MulticalActive"),
+    recalibrationRate: pick(q, "RecalibrationRate"),
+    reslopeRate: pick(q, "ReslopeRate"),
+  };
+}
+
+/**
  * Analyte columns from Method/NewElementWavelengths, keyed by ElementWavelength Id.
  * @returns {Promise<{ analytes, analyteById }>}
  */
@@ -74,9 +117,24 @@ export async function readAnalytes(zip) {
     // "Cu-A"); the .xlsx column headers use this Label, not the bare element symbol.
     const label = member(obj, "Label") ?? symbol;
     const rawLabel = `${label} ${fmtWavelength(wavelength)} nm`;
-    const calMax = member(member(obj, "CalibrationRange"), "Maximum");
-    const calMin = member(member(obj, "CalibrationRange"), "Minimum");
-    const entry = { id: member(obj, "Id"), element: String(symbol), wavelength, rawLabel, key: normalizeAnalyteLabel(rawLabel), calMax, calMin };
+    const range = member(obj, "CalibrationRange");
+    const calMax = member(range, "Maximum");
+    const calMin = member(range, "Minimum");
+    const entry = {
+      id: member(obj, "Id"),
+      element: String(symbol),
+      wavelength,
+      rawLabel,
+      key: normalizeAnalyteLabel(rawLabel),
+      calMax,
+      calMin,
+      // The line's Calibration Fit row in ICP Expert: fit, weighted, through blank, the
+      // calibration error a standard may miss by, and whether the range was set by hand.
+      fit: decodeCalibrationFit(member(obj, "CalibrationFitType")),
+      calError: member(range, "CalError") ?? null,
+      rangeUserSet: member(range, "UserHasSet") ?? null,
+      reslopeError: member(obj, "ReslopeError") ?? null,
+    };
     analyteById.set(entry.id, entry);
     analytes.push(entry);
   }
@@ -196,17 +254,27 @@ export async function extractEsws(zip) {
       // Expert's "u" export flag exactly — 20,908 of 20,908 readings of a run checked against the
       // instrument's own export — which the .esws does not store; it is decided as it exports.
       const calMin = analyte.calMin ?? 0;
-      const reps = (member(m, "Replicates") || []).filter((r) => r && r.members && member(r, "IsIncluded") !== false);
+      const allReps = (member(m, "Replicates") || []).filter((r) => r && r.members);
+      const reps = allReps.filter((r) => member(r, "IsIncluded") !== false);
       const under = reps.some((r) => typeof member(r, "Concentration") === "number" && member(r, "Concentration") < calMin);
-      measurements[analyte.key] = {
+      const intensity = member(member(m, "IntensityCalculator"), "average");
+      const entry = {
         adjusted,
         unadjusted,
-        intensity: member(member(m, "IntensityCalculator"), "average"),
+        intensity,
         rsd: member(conc, "rsd"),
         // Over-range: the unadjusted reading exceeded the top calibration standard.
         over: analyte.calMax != null && unadjusted > analyte.calMax,
         under,
       };
+      // Every replicate unticked in ICP Expert (a standard taken off the curve there): no mean is
+      // stored, so the replicates' own mean is kept beside the flag, for the curve to show it.
+      if (intensity == null && allReps.length && !reps.length) {
+        const values = allReps.map((r) => member(r, "Intensity")).filter((v) => typeof v === "number" && Number.isFinite(v));
+        entry.instrumentExcluded = true;
+        entry.excludedIntensity = values.length ? values.reduce((a, b) => a + b, 0) / values.length : null;
+      }
+      measurements[analyte.key] = entry;
     }
 
     rowNum += 1;
@@ -225,7 +293,7 @@ export async function extractEsws(zip) {
     });
   }
 
-  return { analytes, runs };
+  return { analytes, runs, calibration: await readCalibrationSettings(zip) };
 }
 
 /** ICP Expert's Excel export writes every concentration to four decimals. */

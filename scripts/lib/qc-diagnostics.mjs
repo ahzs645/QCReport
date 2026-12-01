@@ -107,6 +107,8 @@ export const DEFAULT_DIAGNOSTIC_RULES = Object.freeze({
   dilutionRescue: true,
   /** A reading below the lowest PASSING check tier is flagged as un-certified. */
   tierFloorFromChecks: true,
+  /** Over range means above the method's Maximum Concentration, as ICP Expert flags it. */
+  rangeFromMethod: true,
 });
 
 export const RULE_INFO = Object.freeze({
@@ -116,6 +118,7 @@ export const RULE_INFO = Object.freeze({
   preferLeastDiluted: "When several dilutions of a sample are in range, report the least-diluted one.",
   dilutionRescue: "An over-range reading is answered by a dilution of the same sample when one is in range and bracketed.",
   tierFloorFromChecks: "A reading below the lowest check level that passed is flagged — that level is not certified in this block.",
+  rangeFromMethod: "Over range is above the method's Maximum Concentration (ICP Expert's own limit, set on the line); off, above the top standard measured.",
 });
 
 const RINSE = /^\s*rinse\s*$/i;
@@ -159,7 +162,9 @@ export function calibrationBlocks(runs) {
   const blocks = [];
   let open = false;
   runs.forEach((run, i) => {
-    if (isCalibrationRow(run)) {
+    // A run added from another worksheet (addRuns) reads as that run reported it: it never
+    // opens a calibration block of its own here.
+    if (isCalibrationRow(run) && !run.imported) {
       if (!open) {
         blocks.push({ index: blocks.length, start: i, end: runs.length, standardRows: [] });
         open = true;
@@ -174,38 +179,115 @@ export function calibrationBlocks(runs) {
   return blocks;
 }
 
-/** Weighted least-squares of intensity on concentration. */
-function fitCurve(points, weighting) {
-  const w = WEIGHTINGS[weighting] || WEIGHTINGS[DEFAULT_WEIGHTING];
-  let sw = 0, sx = 0, sy = 0, sxx = 0, sxy = 0, n = 0;
-  for (const p of points) {
-    const weight = w(p);
-    if (!Number.isFinite(weight) || weight <= 0) continue;
-    sw += weight; sx += weight * p.conc; sy += weight * p.intensity;
-    sxx += weight * p.conc * p.conc; sxy += weight * p.conc * p.intensity;
-    n += 1;
+/** The curve types ICP Expert offers on a line (its Calibration Fit column). */
+export const FIT_TYPES = Object.freeze(["linear", "rational", "quadratic"]);
+
+/** Solve a small linear system (Gaussian elimination with pivoting); null when singular. */
+function solveLinear(A, b) {
+  const n = A.length;
+  const M = A.map((row, i) => [...row, b[i]]);
+  for (let i = 0; i < n; i += 1) {
+    let p = i;
+    for (let k = i + 1; k < n; k += 1) if (Math.abs(M[k][i]) > Math.abs(M[p][i])) p = k;
+    if (Math.abs(M[p][i]) < 1e-300) return null;
+    [M[i], M[p]] = [M[p], M[i]];
+    for (let k = i + 1; k < n; k += 1) {
+      const f = M[k][i] / M[i][i];
+      for (let j = i; j <= n; j += 1) M[k][j] -= f * M[i][j];
+    }
   }
-  if (n < 2) return null;
-  const denom = sw * sxx - sx * sx;
-  if (denom === 0) return null;
-  const slope = (sw * sxy - sx * sy) / denom;
-  const intercept = (sy - slope * sx) / sw;
+  const x = Array(n).fill(0);
+  for (let i = n - 1; i >= 0; i -= 1) {
+    let sum = M[i][n];
+    for (let j = i + 1; j < n; j += 1) sum -= M[i][j] * x[j];
+    x[i] = sum / M[i][i];
+  }
+  return x.every(Number.isFinite) ? x : null;
+}
+
+/** The intensity a fitted curve gives at a concentration. */
+export function curveIntensity(fit, conc) {
+  if (!fit) return null;
+  const { a = fit.intercept, b = fit.slope, c = 0 } = fit.coefficients ?? {};
+  if (fit.type === "quadratic") return a + b * conc + c * conc * conc;
+  if (fit.type === "rational") return (a + b * conc) / (1 + c * conc);
+  return a + b * conc;
+}
+
+/**
+ * The point weights of a fit. Weighted: the chosen 1/x-family weighting (the blank, where 1/x
+ * is undefined, at the smallest standard's weight unless the curve goes through it). Through
+ * blank: the blank is pinned, whatever the weighting.
+ */
+function pointWeight(point, weighting, { weighted = true, throughBlank = true } = {}, smallest = null) {
+  if (point.conc <= 0) {
+    if (throughBlank) return BLANK_ANCHOR_WEIGHT;
+    if (!weighted) return 1;
+    return smallest > 0 ? (weighting === "1/x^2" ? 1 / (smallest * smallest) : 1 / smallest) : 1;
+  }
+  if (!weighted) return 1;
+  return (WEIGHTINGS[weighting] || WEIGHTINGS[DEFAULT_WEIGHTING])(point);
+}
+
+/**
+ * Weighted least-squares of intensity on concentration: a straight line, a quadratic, or a
+ * rational curve I = (a + b·c) / (1 + k·c) (fitted in its linear form I = a + b·c − k·c·I).
+ * The fit options are the line's own (ICP Expert's Calibration Fit row) unless the analyst
+ * changes them: { type, weighted, throughBlank }.
+ */
+function fitCurve(points, weighting, options = {}) {
+  const type = FIT_TYPES.includes(options.type) ? options.type : "linear";
+  const positive = points.filter((p) => p.conc > 0).map((p) => p.conc);
+  const smallest = positive.length ? Math.min(...positive) : null;
+  const rows = [];
+  for (const p of points) {
+    const weight = pointWeight(p, weighting, options, smallest);
+    if (!Number.isFinite(weight) || weight <= 0) continue;
+    const basis = type === "quadratic" ? [1, p.conc, p.conc * p.conc] : type === "rational" ? [1, p.conc, -p.conc * p.intensity] : [1, p.conc];
+    rows.push({ p, weight, basis });
+  }
+  const k = type === "linear" ? 2 : 3;
+  if (rows.length < k) return null;
+  const A = Array.from({ length: k }, () => Array(k).fill(0));
+  const rhs = Array(k).fill(0);
+  for (const { p, weight, basis } of rows) {
+    for (let i = 0; i < k; i += 1) {
+      rhs[i] += weight * basis[i] * p.intensity;
+      for (let j = 0; j < k; j += 1) A[i][j] += weight * basis[i] * basis[j];
+    }
+  }
+  const solved = solveLinear(A, rhs);
+  if (!solved) return null;
+  const [a, b, c = 0] = solved;
+  const fit = { type, weighted: options.weighted !== false, throughBlank: options.throughBlank !== false, coefficients: { a, b, c }, intercept: a, slope: b, n: rows.length };
   // Weighted R², so it reflects the fit actually being used.
+  let sw = 0, sy = 0;
+  for (const { p, weight } of rows) { sw += weight; sy += weight * p.intensity; }
   const meanY = sy / sw;
   let ssRes = 0, ssTot = 0;
-  for (const p of points) {
-    const weight = w(p);
-    if (!Number.isFinite(weight) || weight <= 0) continue;
-    ssRes += weight * (p.intensity - (slope * p.conc + intercept)) ** 2;
+  for (const { p, weight } of rows) {
+    ssRes += weight * (p.intensity - curveIntensity(fit, p.conc)) ** 2;
     ssTot += weight * (p.intensity - meanY) ** 2;
   }
-  return { slope, intercept, r2: ssTot === 0 ? 1 : 1 - ssRes / ssTot, n };
+  fit.r2 = ssTot === 0 ? 1 : Math.max(0, 1 - ssRes / ssTot);
+  return fit;
 }
 
 /** Invert a curve: the concentration a measured intensity implies. */
-function concFromIntensity(fit, intensity) {
-  if (!fit || !fit.slope) return null;
-  return (intensity - fit.intercept) / fit.slope;
+export function concFromIntensity(fit, intensity) {
+  if (!fit || typeof intensity !== "number") return null;
+  const { a = fit.intercept, b = fit.slope, c = 0 } = fit.coefficients ?? {};
+  if (fit.type === "rational") {
+    const denominator = b - c * intensity;
+    return denominator === 0 ? null : (intensity - a) / denominator;
+  }
+  if (fit.type === "quadratic" && Math.abs(c) > 1e-15) {
+    const disc = b * b - 4 * c * (a - intensity);
+    if (disc < 0) return null;
+    // The root on the rising branch the standards were measured on.
+    return (-b + Math.sign(b || 1) * Math.sqrt(disc)) / (2 * c);
+  }
+  return b ? (intensity - a) / b : null;
 }
 
 /**
@@ -217,11 +299,19 @@ export function blockStandards(runs, block, analyte, defined) {
   for (const row of block.standardRows) {
     const run = runs[row];
     const measurement = run.measurements[analyte.key];
-    if (!measurement || measurement.uncal || measurement.intensity == null) continue;
+    if (!measurement || measurement.uncal) continue;
+    // A standard taken off the curve in ICP Expert stores no mean: it is kept, excluded, at its
+    // replicates' mean so the analyst sees it and can put it back.
+    const instrumentExcluded = measurement.intensity == null && measurement.instrumentExcluded && measurement.excludedIntensity != null;
+    if (measurement.intensity == null && !instrumentExcluded) continue;
     const conc =
       run.solType === SOLUTION_TYPE.BLANK ? 0 : defined?.concFor?.(run.label, analyte.element);
     if (conc == null) continue;
-    points.push({ row, label: run.label, conc, intensity: measurement.intensity });
+    points.push(
+      instrumentExcluded
+        ? { row, label: run.label, conc, intensity: measurement.excludedIntensity, instrumentExcluded: true }
+        : { row, label: run.label, conc, intensity: measurement.intensity },
+    );
   }
   return points.sort((a, b) => a.conc - b.conc);
 }
@@ -395,7 +485,9 @@ function isTimeCovered(brackets) {
  * @param {{ lower: number, upper: number }} [options.defaultWindow] fallback % recovery window
  * @param {object} [options.rules]               overrides of DEFAULT_DIAGNOSTIC_RULES
  * @param {string} [options.weighting]           key of WEIGHTINGS
+ * @param {{ type?: string, weighted?: boolean, throughBlank?: boolean }} [options.fit] the curve, over the line's own
  * @param {Set<number>} [options.excludedStandardRows] standards the analyst dropped
+ * @param {number[]} [options.restoredStandardRows] standards ICP Expert had off the curve, put back
  * @param {Map<number,number>|Record<number,number>} [options.standardIntensities] a standard's
  *   intensity to fit with, by run index — the mean of the replicates the analyst kept
  * @param {number} [options.reportingLimit]      reporting limit in solution units
@@ -413,6 +505,10 @@ export function diagnoseAnalyte(extract, analyteKey, options = {}) {
   const analyte = extract.analytes.find((a) => a.key === analyteKey);
   if (!analyte) throw new Error(`Unknown analyte "${analyteKey}"`);
   const excluded = excludedStandardRows instanceof Set ? excludedStandardRows : new Set(excludedStandardRows || []);
+  // Standards ICP Expert had off the curve that the analyst puts back.
+  const restored = new Set(options.restoredStandardRows || []);
+  // The line's own Calibration Fit row (fit, weighted, through blank), with the analyst's changes.
+  const fitOptions = { ...(analyte.fit ?? {}), ...(options.fit || {}) };
   const intensities = options.standardIntensities ?? null;
 
   const blocks = calibrationBlocks(extract.runs).map((block) => {
@@ -422,17 +518,28 @@ export function diagnoseAnalyte(extract, analyteKey, options = {}) {
     const points = all.map((p) => {
       const override = intensities ? (intensities instanceof Map ? intensities.get(p.row) : intensities[p.row]) : undefined;
       const edited = typeof override === "number" && Number.isFinite(override);
-      return { ...p, intensity: edited ? override : p.intensity, measuredIntensity: p.intensity, replicatesEdited: edited, included: !excluded.has(p.row) };
+      return {
+        ...p,
+        intensity: edited ? override : p.intensity,
+        measuredIntensity: p.intensity,
+        replicatesEdited: edited,
+        included: !excluded.has(p.row) && (!p.instrumentExcluded || restored.has(p.row) || edited),
+      };
     });
     const included = points.filter((p) => p.included);
-    const fit = fitCurve(included, weighting);
+    const fit = fitCurve(included, weighting, fitOptions);
     // Back-calculate each standard through the fit so the analyst can see how well
     // the model tracks their curve — including the points they dropped.
     for (const point of points) {
       const back = concFromIntensity(fit, point.intensity);
       point.backCalc = back;
       point.residualPct = back != null && point.conc > 0 ? ((back - point.conc) / point.conc) * 100 : null;
+      // ICP Expert's calibration error: a standard that reads back further off than the line's
+      // limit (40 % on the NALS method) fails the curve.
+      point.calErrorFail = analyte.calError != null && point.residualPct != null && point.included && Math.abs(point.residualPct) > analyte.calError;
     }
+    const correlation = fit ? Math.sqrt(fit.r2) : null;
+    const correlationLimit = extract.calibration?.correlationLimit ?? null;
     const positives = included.filter((p) => p.conc > 0).map((p) => p.conc);
     const checks = blockQcChecks(extract.runs, block, analyte, { qcDefs, defaultWindow });
     return {
@@ -440,7 +547,15 @@ export function diagnoseAnalyte(extract, analyteKey, options = {}) {
       standards: points,
       fit,
       floor: positives.length ? Math.min(...positives) : null,
-      ceiling: positives.length ? Math.max(...positives) : null,
+      // The working range's top: the method's Maximum Concentration (ICP Expert's own over-range
+      // point, 110 % of the top standard unless set by hand) unless the analyst asks for the top
+      // standard instead.
+      ceiling: rules.rangeFromMethod && analyte.calMax != null ? analyte.calMax : positives.length ? Math.max(...positives) : null,
+      topStandard: positives.length ? Math.max(...positives) : null,
+      correlation,
+      correlationLimit,
+      correlationFail: correlation != null && correlationLimit != null && correlation < correlationLimit,
+      calErrorFails: points.filter((p) => p.calErrorFail).map((p) => p.row),
       qc: checks,
     };
   });
@@ -495,7 +610,7 @@ export function diagnoseAnalyte(extract, analyteKey, options = {}) {
     let status;
     if (overRange) {
       status = "over-range";
-      reasons.push(`Reading is above the top standard (${fmt(ceiling)}) — needs a dilution.`);
+      reasons.push(`Reading is above the working range (${fmt(ceiling)}) — needs a dilution.`);
     } else if (belowFloor && rules.belowFloorExempt) {
       status = "below-floor";
       reasons.push(`Below the reporting floor (${fmt(floor)}), so QC bias cannot change what is reported.`);
@@ -562,8 +677,12 @@ export function diagnoseAnalyte(extract, analyteKey, options = {}) {
       element: analyte.element,
       wavelength: analyte.wavelength,
       calMax: analyte.calMax ?? null,
+      calMin: analyte.calMin ?? null,
+      calError: analyte.calError ?? null,
+      fit: analyte.fit ?? null,
     },
     weighting,
+    fit: fitOptions,
     rules,
     blocks,
     samples,
