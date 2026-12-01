@@ -802,13 +802,15 @@ export function qcSummaryTable(scored, { material, template = null, sampleLabel 
     // A failure is explained when a comment covers it.
     const explains = { ipcBlank: ["f"], lrb: ["c", "d"], duplicate: ["e", "u", "t"], lfmSpike: ["a", "b"] };
     const codes = new Set([...comments, ...notes].map((c) => c.code));
-    const unexplained = failures.filter((k) => !rounded.has(k) && !(explains[k] ?? []).some((code) => codes.has(code)));
+    // An interference check that fails is the matrix of the check itself: the analysts accept it
+    // without a comment, so it never leaves a row to check.
+    const unexplained = failures.filter((k) => k !== "interference" && !rounded.has(k) && !(explains[k] ?? []).some((code) => codes.has(code)));
     // A reported element's failures that nothing explains are stated, as the analysts do.
     // (Not the interference check: its failures are the matrix the check is made of, and the
     // analysts leave them be.)
     if (reported.has(element)) {
       const symbol = String(line).split(/\s+/)[0];
-      const stated = failureStatements(unexplained.filter((k) => k !== "interference"), cells, { element, symbol });
+      const stated = failureStatements(unexplained, cells, { element, symbol });
       if (stated) comments.push({ ...CONDITION.x, text: stated });
     }
     // A comment the lab's working copy of the template carries whatever the run (Silicon's,
